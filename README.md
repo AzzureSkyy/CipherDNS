@@ -34,3 +34,6 @@ dotnet build -c Release
 Run `bin\Release\net10.0-windows\CipherDNS.exe`.
 
 If you use an outbound-blocking firewall, allow `engine\dnscrypt-proxy.exe` for **TCP and UDP**.
+
+
+note:set to auto start in task scheduler under 2008 and xp or something, program stopped auto starting and wouldn't run so changed the task scheduler to win 10 compatibility mode, and used the included dns proxy core service uninstaller and reinstaller, reinstalled, started working again.
