@@ -45,8 +45,9 @@ Edit `Providers.cs` to add more; names come from the official
   and a site comparing it with your browser's User-Agent could notice the mismatch.
 - **HTTP header scrubbing** (on by default, checkbox): a small local proxy on `127.0.0.1` (random port) is set as the
   per-user Windows proxy. For plain-HTTP requests it replaces `User-Agent` and `Accept-Language` with a random
-  one of **25 built-in desktop identities** (Safari / Chrome / Edge / Firefox / Opera on macOS, Linux and ChromeOS;
-  never your real Windows, never mobile, English variants only so sites keep working). They are dealt as a **shuffled
+  one of **25 built-in identities** (Safari / Chrome / Edge / Firefox / Opera on macOS; Safari / Chrome / Firefox / Edge on
+  iOS; Chrome / Firefox / Samsung Internet / Edge / Opera on Android; never your real Windows, and no Linux or ChromeOS;
+  iOS and Android identities are phones, so sites may serve their mobile layout; English variants only so sites keep working). They are dealt as a **shuffled
   sequence**: each new site gets the next identity, all 25 are used once before any repeats, and the order is reshuffled
   from a cryptographic random generator each round (and at every connect). A site keeps its identity for the whole
   session, because changing it between requests breaks logins; different sites (including third-party CDNs) can see
@@ -84,21 +85,44 @@ Edit `Providers.cs` to add more; names come from the official
   manual setup enable `security.enterprise_roots.enabled` in `about:config`). Tested against Edge, Chrome and Firefox
   (Opera and Comet are Chromium-based and use the same store); Windows may block or warn about the root
   certificate if security software objects.
-  Header scrubbing does not change what JavaScript can read (canvas, fonts, screen, GPU); for that use a browser built
+  Header scrubbing does not change what JavaScript can read (canvas, fonts); the screen, GPU and OS values are covered
+  by the GPU / screen / OS spoofing below. For the rest use a browser built
   for it (Firefox `privacy.resistFingerprinting`, Brave, Tor Browser).
   Only apps that honour the Windows proxy setting (browsers, most desktop apps) are affected.
-- **GPU spoofing** (on by default, checkbox "Spoof GPU details"): pages read your graphics card through JavaScript
-  (WebGL and WebGPU), not through headers. CipherDNS inserts a small script at the top of HTML pages it can read (plain
-  HTTP, plus HTTPS when HTTPS scrubbing is on) that makes the browser report an **older GPU** instead of the real one.
-  There are 26-32 models per OS (Intel HD/UHD/Iris, AMD Radeon HD/R7/R9/RX/Pro, NVIDIA GeForce 300-10 series; macOS,
-  Linux and ChromeOS pools, chosen to match the random browser identity, written the way that browser formats them).
-  They are handed out as a **shuffled sequence** per OS: each new site gets the next model for the OS of its identity,
-  every model is used once before any repeats, and the order is reshuffled from a cryptographic random generator each
-  round. A site keeps its model for the whole session so nothing looks broken. The script is allowed through a page's Content-Security-Policy by adding its
+- **GPU, screen and OS spoofing** (on by default, checkbox "Spoof GPU, screen and OS details"): pages read your graphics
+  card, monitor and OS through JavaScript (WebGL / WebGPU, `screen.*`, `navigator.*`), not through headers. CipherDNS
+  inserts a small script at the top of HTML pages it can read (plain
+  HTTP, plus HTTPS when HTTPS scrubbing is on) that makes the browser report a **different GPU, monitor and OS** than the real ones.
+  - **GPU**: macOS has 27 models (Intel HD/UHD/Iris, AMD Radeon, NVIDIA GeForce), Android has 30 (Adreno and Mali) and iOS
+    has 7 Apple chips; chosen to match the random browser identity, written the way that browser formats them.
+  - **Screen / monitor**: `screen.width`, `height`, `availWidth`, `availHeight`, `colorDepth`, `pixelDepth` and
+    `devicePixelRatio` come from a pool of Mac displays (16 sizes), iPhone screens (10) and Android phone screens (16)
+    matching the identity's OS.
+  - **OS**: `navigator.userAgent`, `appVersion`, `platform`, `vendor` and `maxTouchPoints` match the identity so they agree
+    with the headers; `navigator.userAgentData` is hidden.
+  Each one is handed out as a **shuffled sequence** per OS: each new site gets the next entry for the OS of its identity,
+  every entry is used once before any repeats, and the order is reshuffled from a cryptographic random generator each
+  round. A site keeps its values for the whole session so nothing looks broken. The script is allowed through a page's Content-Security-Policy by adding its
   own hash (other rules are untouched), makes the patched functions look native, and removes itself after running.
-  Limits: only the reported names change (texture limits and extension lists still describe the real GPU); dedicated
+  Limits: only the reported names and values change (texture limits, extension lists, window size, media queries and
+  touch events still describe the real device); dedicated
   workers, pages whose policy is set with a `<meta>` tag, and Safari-style identities (which only ever report "Apple GPU")
-  show no rotation; WebGPU adapter info is also replaced but WebGPU limits are real.
+  show no GPU rotation; WebGPU adapter info is also replaced but WebGPU limits are real.
+- **Telemetry and ad targeting** (on by default, checkbox "Block telemetry / ad targeting and randomize device IDs"):
+  - **DNS blocklist**: about 90 rules are written to `blocked-names.txt` and loaded by dnscrypt-proxy, so lookups for
+    non-essential Windows diagnostics (`telemetry.microsoft.com`, `events.data.microsoft.com`, ...), NVIDIA experience telemetry,
+    ad exchanges, ad-ID / device-graph services, session-recording and measurement tools and mobile ad SDKs are refused.
+    Windows Update, driver downloads, sign-in, licensing and Store hosts are deliberately **not** listed. This covers every
+    app that uses the DNS, not just browsers.
+  - **Device-ID randomizing** (needs the local proxy, so HTTP, plus HTTPS when HTTPS scrubbing is on): advertising IDs in query strings
+    (`idfa`, `gaid`, `aaid`, `adid`, `android_id`, `device_id`, ...) are replaced with random values of the same shape
+    (UUID, hex or digits; all-zero "limit ad tracking" IDs are kept). Device details (`sr`, `sw`, `sh`, `dpr`, `os`, `os_version`,
+    `device_model`, `device_make`, ...) are rewritten to match the spoofed identity and screen. Tracking headers
+    (`X-Client-Data`, `X-UIDH`, `X-MSISDN`, ...) are dropped, and `X-Advertising-Id`, `X-Device-Id`, `X-Device-Model`, etc. are randomized.
+    A site keeps the same fake ID for the whole session and gets a different one from other sites, so sites can't be linked
+    by ID; everything is regenerated when you reconnect.
+  - Limits: POST bodies and ID values stored in cookies or JavaScript are not rewritten; apps that use hard-coded IPs or their
+    own DNS-over-HTTPS bypass the blocklist; a site that ties a login or "remember this device" to a device ID may ask you to verify again.
 - Nothing is stored in AppData and the last-used service is not remembered. The `--tray` logon start
   always connects to Automatic (retrying a few times if the network isn't up yet).
 - Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash
@@ -107,6 +131,12 @@ Edit `Providers.cs` to add more; names come from the official
   killed or crashes, the guard restores DNS, the proxy and TCP settings within a few seconds, so the internet never stays
   broken. (A normal quit restores everything itself; a newly started copy repairs leftovers on launch.) Every DNS-cache flush
   and helper command has a time limit so a hung Windows tool can't freeze the app.
+- **Auto-restart**: once you connect, CipherDNS keeps you connected. If the engine stops, fails to start, or the window hits an
+  unexpected error, it disconnects, clears its temp data (`%TEMP%\CipherDNS`) and reconnects to the same service from scratch,
+  retrying after 3, 6, 12 ... up to 60 seconds. Disconnect or Quit stops this. If the whole app crashes while connected, the
+  guard restores DNS, clears the temp data and starts CipherDNS again (up to 5 times in a row); quitting normally, ending it in
+  Task Manager, or an installer upgrade does not restart it.
+- The engine's "Hot reload is disabled" notice is harmless (the config is rewritten on every connect) and is hidden from the log.
 - Command-line modes (used by the installer): `--cleanup` (stop the running copy and restore Windows;
   `--remove-startup` also drops the logon task), `--enable-startup`, `--install-ca`, `--remove-ca`, `--check-ca`.
 - Optional: put `public-resolvers.md` and `public-resolvers.md.minisig` in `engine\` to seed the resolver list.

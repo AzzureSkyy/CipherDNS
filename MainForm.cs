@@ -51,7 +51,12 @@ public sealed class MainForm : Form
     };
     readonly CheckBox spoofGpu = new()
     {
-        Text = "Spoof GPU details (older models, rotating)", AutoSize = true, Checked = true,
+        Text = "Spoof GPU, screen and OS details (rotating)", AutoSize = true, Checked = true,
+        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
+    };
+    readonly CheckBox blockTelemetry = new()
+    {
+        Text = "Block telemetry / ad targeting and randomize device IDs", AutoSize = true, Checked = true,
         ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
     };
     readonly NotifyIcon tray = new() { Text = "CipherDNS", Visible = true };
@@ -96,7 +101,7 @@ public sealed class MainForm : Form
         list.ColumnWidthChanging += (_, e) => { e.Cancel = true; e.NewWidth = list.Columns[e.ColumnIndex].Width; };
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 12) };
-        buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, spoofGpu, runAtStartup]);
+        buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, spoofGpu, blockTelemetry, runAtStartup]);
                 runAtStartup.Checked = Startup.IsEnabled();
                 _ = Task.Run(Startup.UpgradeIfNeeded);
                 runAtStartup.CheckedChanged += (_, _) =>
@@ -141,19 +146,23 @@ public sealed class MainForm : Form
         engine.Log += line => Ui(() => Append(line));
         engine.Ready += () => Ui(() =>
         {
+            readyAt = DateTime.UtcNow;
             UpdateStatus();
             if (engine.Current is { } p) Toast.Show("CipherDNS protected", $"Encrypted DNS via {p.Name}", true);
         });
         engine.Died += wasReady => Ui(() =>
         {
             UpdateStatus();
-            if (!wasReady && startHidden && retriesLeft-- > 0)
-            {
-                Append("Retrying in 10 seconds...");
-                retryTimer.Start();
-            }
+            if (wasReady && DateTime.UtcNow - readyAt > TimeSpan.FromMinutes(2)) restartAttempts = 0;
+            ScheduleRestart(wasReady ? "Engine stopped" : "Engine failed to start");
         });
-        retryTimer.Tick += (_, _) => { retryTimer.Stop(); ConnectAuto(); };
+        retryTimer.Tick += (_, _) => { retryTimer.Stop(); FreshReconnect(); };
+        // An unexpected error in the window must not leave the app half-working: reconnect from scratch instead of a crash dialog.
+        Application.ThreadException += (_, e) => Ui(() =>
+        {
+            Append("Error: " + e.Exception.Message);
+            ScheduleRestart("Unexpected error");
+        });
         vpnTimer.Tick += (_, _) =>
         {
             var vpn = Engine.ActiveVpnName();
@@ -177,7 +186,30 @@ public sealed class MainForm : Form
     readonly System.Windows.Forms.Timer retryTimer = new() { Interval = 10_000 };
     readonly System.Windows.Forms.Timer vpnTimer = new() { Interval = 3_000 };
     string? lastVpn;
-    int retriesLeft = 6;
+    // True from Connect until the user disconnects or quits; while set, any failure triggers an automatic fresh reconnect.
+    bool wantConnected;
+    Provider? lastProvider;
+    int restartAttempts;
+    DateTime readyAt;
+
+    void ScheduleRestart(string reason)
+    {
+        if (!wantConnected || quitting || lastProvider is null) return;
+        var seconds = Math.Min(3 * (1 << Math.Min(restartAttempts, 5)), 60);
+        restartAttempts++;
+        Append($"{reason}; restarting with a clean state in {seconds} seconds...");
+        retryTimer.Stop();
+        retryTimer.Interval = seconds * 1000;
+        retryTimer.Start();
+    }
+
+    // Stops everything, clears the temp data and starts the same service again.
+    void FreshReconnect()
+    {
+        if (!wantConnected || quitting || lastProvider is null) return;
+        try { engine.Stop(); engine.CleanupStale(); } catch { }
+        StartEngine(lastProvider);
+    }
 
     protected override void OnHandleCreated(EventArgs e)
         {
@@ -280,21 +312,31 @@ public sealed class MainForm : Form
         {
             if (list.SelectedItems.Count == 0) return;
             var provider = (Provider)list.SelectedItems[0].Tag!;
+            wantConnected = true;
+            restartAttempts = 0;
+            StartEngine(provider);
+        }
+
+        void StartEngine(Provider provider)
+        {
+            lastProvider = provider;
             try
             {
                 Append($"Starting DNSCrypt with {provider.Name}...");
-                engine.Start(provider, blockIpv6.Checked, lockDns.Checked, maskTcp.Checked, scrubHttp.Checked, decryptHttps.Checked, spoofGpu.Checked);
+                engine.Start(provider, blockIpv6.Checked, lockDns.Checked, maskTcp.Checked, scrubHttp.Checked, decryptHttps.Checked, spoofGpu.Checked, blockTelemetry.Checked);
             }
             catch (Exception e)
             {
                 Append("Failed to start: " + e.Message);
                 engine.Stop();
+                ScheduleRestart("Start failed");
             }
             UpdateStatus();
         }
 
         void Disconnect()
         {
+            wantConnected = false;
             retryTimer.Stop();
             engine.Stop();
             Append("Disconnected; Windows DNS restored.");
@@ -340,6 +382,7 @@ public sealed class MainForm : Form
                 Toast.Show("CipherDNS", "Still running in the tray.", engine.Running);
                 return;
             }
+            wantConnected = false;
             retryTimer.Stop();
             vpnTimer.Stop();
             engine.Dispose();

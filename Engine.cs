@@ -19,6 +19,7 @@ public sealed class Engine : IDisposable
     bool scrubHttp;
     bool decryptHttps;
     bool spoofGpu;
+    bool blockTelemetry;
     System.Threading.Timer? watchdog;
 
     public event Action<string>? Log;
@@ -99,7 +100,7 @@ public sealed class Engine : IDisposable
         catch { }
     }
 
-    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true, bool scrubHttp = true, bool decryptHttps = false, bool spoofGpu = true)
+    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true, bool scrubHttp = true, bool decryptHttps = false, bool spoofGpu = true, bool blockTelemetry = true)
     {
         Stop(restoreDns: false);
         this.lockDns = lockDns;
@@ -107,10 +108,16 @@ public sealed class Engine : IDisposable
         this.scrubHttp = scrubHttp;
         this.decryptHttps = decryptHttps;
         this.spoofGpu = spoofGpu;
+        this.blockTelemetry = blockTelemetry;
         KillOrphanEngines();
         Preflight();
         ResetRunDir();
-        File.WriteAllText(ConfigPath, BuildConfig(provider, blockIpv6));
+        File.WriteAllText(ConfigPath, BuildConfig(provider, blockIpv6, blockTelemetry));
+        if (blockTelemetry)
+        {
+            File.WriteAllText(Path.Combine(RunDir, Telemetry.BlockedNamesFile), Telemetry.BlockedNames());
+            Log?.Invoke($"Blocking non-essential telemetry and ad / device targeting domains ({Telemetry.BlockedCount} rules; Windows Update, driver downloads and sign-in are not affected).");
+        }
         SeedResolverList();
         var psi = new ProcessStartInfo(Path.Combine(engineDir, "dnscrypt-proxy.exe"),
             $"-config \"{ConfigPath}\"")
@@ -189,6 +196,8 @@ public sealed class Engine : IDisposable
     void OnEngineLine(Process proc, string? line)
     {
         if (line == null) return;
+        // Informational only: the config is rewritten on every connect, so hot reload is never needed.
+        if (line.Contains("Hot reload is disabled", StringComparison.OrdinalIgnoreCase)) return;
         Log?.Invoke(line);
     }
 
@@ -237,7 +246,7 @@ public sealed class Engine : IDisposable
         else { RemoveDnsLock(); FlushDnsCache(); }
     }
 
-    static string BuildConfig(Provider provider, bool blockIpv6)
+    static string BuildConfig(Provider provider, bool blockIpv6, bool blockTelemetry)
     {
         var sb = new StringBuilder();
         if (provider.ResolverNames.Length > 0)
@@ -281,6 +290,8 @@ public sealed class Engine : IDisposable
                 minisign_key = 'RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3'
                 refresh_delay = 73
             """);
+        if (blockTelemetry)
+            sb.AppendLine($"\n[blocked_names]\n  blocked_names_file = '{Telemetry.BlockedNamesFile}'");
         if (provider.ResolverNames.Length == 0)
         {
             // Automatic mode: only no-log, DNSSEC-capable DNSCrypt servers.
@@ -385,7 +396,7 @@ public sealed class Engine : IDisposable
         EnforceDns();
         if (lockDns) AddDnsLock();
         if (maskTcp) TcpStack.Apply(Log);
-        if (scrubHttp) HeaderProxy.Start(Log, decryptHttps, spoofGpu);
+        if (scrubHttp) HeaderProxy.Start(Log, decryptHttps, spoofGpu, blockTelemetry);
     }
 
     void Watchdog()

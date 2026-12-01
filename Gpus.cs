@@ -3,16 +3,14 @@ using System.Security.Cryptography;
 
 namespace CipherDNS;
 
-enum GpuOs { Mac, Linux, ChromeOs }
-
-/// <param name="Maker">intel, amd or nvidia.</param>
+/// <param name="Maker">intel, amd, nvidia, apple, qualcomm or arm.</param>
 /// <param name="Model">The name as the driver reports it, without vendor decoration.</param>
-/// <param name="Detail">Driver-specific suffix, e.g. the Mesa chip code.</param>
+/// <param name="Detail">Driver-specific suffix.</param>
 /// <param name="Arch">Architecture name reported by WebGPU.</param>
-sealed record Gpu(GpuOs Os, string Maker, string Model, string Detail, string Arch);
+sealed record Gpu(DeviceOs Os, string Maker, string Model, string Detail, string Arch);
 
 /// <summary>
-/// Older GPU models (roughly 2010-2018) that pages see instead of the real one. Each OS has more than 25 models matching
+/// Older GPU models that pages see instead of the real one. Each OS (macOS, iOS, Android) has a pool of models matching
 /// the OS of the current browser identity. They are handed out as a shuffled sequence: one after the other, every model
 /// used once before any repeats, and the order is reshuffled from a cryptographic RNG each time the sequence runs out.
 /// A site keeps the same GPU for the whole session (changing it between page loads would look broken); each new site
@@ -22,18 +20,13 @@ static class Gpus
 {
     static readonly object gate = new();
     static readonly ConcurrentDictionary<string, Gpu> bySite = new(StringComparer.OrdinalIgnoreCase);
-    static readonly Dictionary<GpuOs, ShuffleDeck> decks = [];
+    static readonly Dictionary<DeviceOs, ShuffleDeck> decks = [];
 
     public static IReadOnlyList<Gpu> MacPool { get; } = BuildMac();
-    public static IReadOnlyList<Gpu> LinuxPool { get; } = BuildLinux();
-    public static IReadOnlyList<Gpu> ChromeOsPool { get; } = BuildChromeOs();
+    public static IReadOnlyList<Gpu> IosPool { get; } = BuildIos();
+    public static IReadOnlyList<Gpu> AndroidPool { get; } = BuildAndroid();
 
-    public static GpuOs OsOf(Identity id) =>
-        id.Name.EndsWith("macOS", StringComparison.Ordinal) ? GpuOs.Mac
-        : id.Name.EndsWith("ChromeOS", StringComparison.Ordinal) ? GpuOs.ChromeOs
-        : GpuOs.Linux;
-
-    static IReadOnlyList<Gpu> PoolOf(GpuOs os) => os switch { GpuOs.Mac => MacPool, GpuOs.ChromeOs => ChromeOsPool, _ => LinuxPool };
+    static IReadOnlyList<Gpu> PoolOf(DeviceOs os) => os switch { DeviceOs.Mac => MacPool, DeviceOs.Ios => IosPool, _ => AndroidPool };
 
     /// <summary>Starts a new session: every OS gets a fresh random sequence.</summary>
     public static void NewSession()
@@ -45,7 +38,7 @@ static class Gpus
         }
     }
 
-    /// <summary>The GPU for a site: an older model matching the OS of the identity that site sees, next in that OS's shuffled sequence.</summary>
+    /// <summary>The GPU for a site: a model matching the OS of the identity that site sees, next in that OS's shuffled sequence.</summary>
     public static Gpu ForHost(string host)
     {
         var key = SiteKey(host);
@@ -53,7 +46,7 @@ static class Gpus
         lock (gate)
         {
             if (bySite.TryGetValue(key, out known)) return known;
-            var os = OsOf(Identities.ForHost(host));
+            var os = Identities.ForHost(host).Os;
             var pool = PoolOf(os);
             if (!decks.TryGetValue(os, out var deck)) decks[os] = deck = new ShuffleDeck(pool.Count);
             return bySite[key] = pool[deck.Next()];
@@ -72,34 +65,28 @@ static class Gpus
     /// <summary>The unmasked vendor / renderer strings this GPU shows in the given browser.</summary>
     public static (string Vendor, string Renderer) Describe(Gpu g, Identity id)
     {
-        if (id.Name.StartsWith("Safari", StringComparison.Ordinal)) return ("Apple Inc.", "Apple GPU");
+        // Every iOS browser is WebKit, and Safari on macOS hides the model too.
+        if (id.Os == DeviceOs.Ios || id.Name.StartsWith("Safari", StringComparison.Ordinal)) return ("Apple Inc.", "Apple GPU");
         var firefox = id.Name.StartsWith("Firefox", StringComparison.Ordinal);
-        switch (g.Os)
+        if (g.Os == DeviceOs.Android)
+            return g.Maker switch
+            {
+                "qualcomm" => firefox ? ("Qualcomm", g.Model) : ("Google Inc. (Qualcomm)", $"ANGLE (Qualcomm, {g.Model}, OpenGL ES 3.2)"),
+                _ => firefox ? ("ARM", g.Model) : ("Google Inc. (ARM)", $"ANGLE (ARM, {g.Model}, OpenGL ES 3.2)"),
+            };
+        return g.Maker switch
         {
-            case GpuOs.Mac:
-                return g.Maker switch
-                {
-                    "intel" => firefox ? ("Intel Inc.", g.Model) : ("Google Inc. (Intel Inc.)", $"ANGLE (Intel Inc., {g.Model}, OpenGL 4.1)"),
-                    "amd" => firefox ? ("ATI Technologies Inc.", g.Model) : ("Google Inc. (AMD)", $"ANGLE (AMD, {g.Model}, OpenGL 4.1)"),
-                    _ => firefox ? ("NVIDIA Corporation", g.Model) : ("Google Inc. (NVIDIA Corporation)", $"ANGLE (NVIDIA Corporation, {g.Model}, OpenGL 4.1)"),
-                };
-            default:
-                var gl = g.Arch is "gen-6" or "gen-7" ? "4.2" : "4.6";
-                var mesa = g.Os == GpuOs.ChromeOs ? "OpenGL ES 3.2 Mesa 23.0.4" : $"OpenGL {gl} (Core Profile) Mesa 22.3.6";
-                return g.Maker switch
-                {
-                    "intel" => firefox ? ("Intel", $"Mesa {g.Model}") : ("Google Inc. (Intel)", $"ANGLE (Intel, Mesa {g.Model}, {mesa})"),
-                    "amd" => firefox ? ("AMD", g.Model + g.Detail) : ("Google Inc. (AMD)", $"ANGLE (AMD, {g.Model}{g.Detail}, {mesa})"),
-                    _ => firefox ? ("NVIDIA Corporation", g.Model) : ("Google Inc. (NVIDIA Corporation)", $"ANGLE (NVIDIA Corporation, {g.Model}, OpenGL 4.5.0 NVIDIA 470.256.02)"),
-                };
-        }
+            "intel" => firefox ? ("Intel Inc.", g.Model) : ("Google Inc. (Intel Inc.)", $"ANGLE (Intel Inc., {g.Model}, OpenGL 4.1)"),
+            "amd" => firefox ? ("ATI Technologies Inc.", g.Model) : ("Google Inc. (AMD)", $"ANGLE (AMD, {g.Model}, OpenGL 4.1)"),
+            _ => firefox ? ("NVIDIA Corporation", g.Model) : ("Google Inc. (NVIDIA Corporation)", $"ANGLE (NVIDIA Corporation, {g.Model}, OpenGL 4.1)"),
+        };
     }
 
     static List<Gpu> BuildMac()
     {
-        static Gpu I(string m, string arch) => new(GpuOs.Mac, "intel", m, "", arch);
-        static Gpu A(string m, string arch) => new(GpuOs.Mac, "amd", $"AMD Radeon {m} OpenGL Engine", "", arch);
-        static Gpu N(string m, string arch) => new(GpuOs.Mac, "nvidia", $"NVIDIA GeForce {m} OpenGL Engine", "", arch);
+        static Gpu I(string m, string arch) => new(DeviceOs.Mac, "intel", m, "", arch);
+        static Gpu A(string m, string arch) => new(DeviceOs.Mac, "amd", $"AMD Radeon {m} OpenGL Engine", "", arch);
+        static Gpu N(string m, string arch) => new(DeviceOs.Mac, "nvidia", $"NVIDIA GeForce {m} OpenGL Engine", "", arch);
         return
         [
             I("Intel(R) HD Graphics 3000", "gen-6"), I("Intel(R) HD Graphics 4000", "gen-7"),
@@ -116,47 +103,30 @@ static class Gpus
         ];
     }
 
-    static List<Gpu> BuildLinux()
+    // iOS browsers all show "Apple GPU"; the model only feeds the WebGPU adapter description.
+    static List<Gpu> BuildIos()
     {
-        static Gpu N(string m, string arch) => new(GpuOs.Linux, "nvidia", $"NVIDIA GeForce {m}/PCIe/SSE2", "", arch);
-        static Gpu A(string m, string chip, string arch) =>
-            new(GpuOs.Linux, "amd", $"AMD Radeon {m}", $" ({chip}, LLVM 15.0.6, DRM 3.49, 6.1.0-23-amd64)", arch);
-        static Gpu I(string m, string chip, string arch) => new(GpuOs.Linux, "intel", $"Intel(R) {m} ({chip})", "", arch);
+        static Gpu P(string m, string arch) => new(DeviceOs.Ios, "apple", $"Apple {m} GPU", "", arch);
         return
         [
-            N("GTX 560 Ti", "fermi"), N("GTX 650", "kepler"), N("GTX 660", "kepler"), N("GTX 750 Ti", "maxwell"),
-            N("GTX 760", "kepler"), N("GTX 960", "maxwell"), N("GTX 970", "maxwell"), N("GT 710", "kepler"),
-            N("GT 1030", "pascal"), N("GTX 1050", "pascal"), N("GTX 1050 Ti", "pascal"), N("GTX 1060 6GB", "pascal"),
-            N("GTX 1070", "pascal"), N("GTX 1080", "pascal"),
-            A("HD 7770 Series", "verde", "gcn-1"), A("HD 7850 Series", "pitcairn", "gcn-1"),
-            A("R7 250 Series", "oland", "gcn-1"), A("R7 260X Series", "bonaire", "gcn-2"),
-            A("R9 270X Series", "curacao", "gcn-1"), A("R9 380 Series", "tonga", "gcn-3"),
-            A("RX 460 Graphics", "polaris11", "gcn-4"), A("RX 470 Graphics", "polaris10", "gcn-4"),
-            A("RX 550 Series", "polaris12", "gcn-4"), A("RX 580 Series", "polaris10", "gcn-4"),
-            I("HD Graphics 4000", "IVB GT2", "gen-7"), I("HD Graphics 4600", "HSW GT2", "gen-7"),
-            I("HD Graphics 5500", "BDW GT2", "gen-8"), I("HD Graphics 520", "SKL GT2", "gen-9"),
-            I("HD Graphics 530", "SKL GT2", "gen-9"), I("UHD Graphics 620", "KBL GT2", "gen-9"),
-            I("HD Graphics 630", "KBL GT2", "gen-9"), I("UHD Graphics 630", "CFL GT2", "gen-9"),
+            P("A11", "common-2"), P("A12", "common-2"), P("A13", "common-3"), P("A14", "common-3"),
+            P("A15", "common-3"), P("A16", "common-3"), P("A17 Pro", "metal-3"),
         ];
     }
 
-    static List<Gpu> BuildChromeOs()
+    static List<Gpu> BuildAndroid()
     {
-        static Gpu I(string m, string chip, string arch = "gen-9") => new(GpuOs.ChromeOs, "intel", $"Intel(R) {m} ({chip})", "", arch);
-        static Gpu A(string m, string chip) =>
-            new(GpuOs.ChromeOs, "amd", $"AMD Radeon {m}", $" ({chip}, LLVM 15.0.7, DRM 3.54, 5.15.0)", "gcn-3");
+        static Gpu Q(string m, string arch) => new(DeviceOs.Android, "qualcomm", $"Adreno (TM) {m}", "", arch);
+        static Gpu M(string m, string arch) => new(DeviceOs.Android, "arm", $"Mali-{m}", "", arch);
         return
         [
-            I("HD Graphics 2000", "SNB GT1", "gen-6"), I("HD Graphics 3000", "SNB GT2", "gen-6"),
-            I("HD Graphics 4000", "IVB GT2", "gen-7"), I("HD Graphics 4400", "HSW GT2", "gen-7"),
-            I("HD Graphics", "BYT", "gen-7"), I("HD Graphics 5300", "BDW GT1", "gen-8"),
-            I("HD Graphics 5500", "BDW GT2", "gen-8"), I("HD Graphics 400", "BSW"), I("HD Graphics 405", "BSW"),
-            I("HD Graphics 500", "APL 3"), I("HD Graphics 505", "APL 18"), I("HD Graphics 510", "SKL GT1"),
-            I("HD Graphics 515", "SKL GT2"), I("HD Graphics 520", "SKL GT2"), I("HD Graphics 530", "SKL GT2"),
-            I("HD Graphics 610", "KBL GT1"), I("HD Graphics 615", "KBL GT2"), I("HD Graphics 620", "KBL GT2"),
-            I("UHD Graphics 600", "GLK 2"), I("UHD Graphics 605", "GLK"), I("UHD Graphics 617", "AML GT2"),
-            I("UHD Graphics 620", "KBL GT2"), I("UHD Graphics 610", "CFL GT1"),
-            A("R2 Graphics", "stoney"), A("R4 Graphics", "stoney"), A("R5 Graphics", "stoney"),
+            Q("505", "adreno-5"), Q("506", "adreno-5"), Q("508", "adreno-5"), Q("509", "adreno-5"), Q("512", "adreno-5"),
+            Q("530", "adreno-5"), Q("540", "adreno-5"), Q("610", "adreno-6"), Q("612", "adreno-6"), Q("616", "adreno-6"),
+            Q("618", "adreno-6"), Q("619", "adreno-6"), Q("620", "adreno-6"), Q("630", "adreno-6"), Q("640", "adreno-6"),
+            Q("642L", "adreno-6"), Q("650", "adreno-6"), Q("660", "adreno-6"),
+            M("T830 MP2", "midgard"), M("T860 MP2", "midgard"), M("T880 MP4", "midgard"), M("G31 MP2", "bifrost"),
+            M("G51", "bifrost"), M("G52 MC2", "bifrost"), M("G71 MP8", "bifrost"), M("G72 MP3", "bifrost"),
+            M("G76 MC4", "bifrost"), M("G57 MC2", "valhall"), M("G77 MC9", "valhall"), M("G78 MP14", "valhall"),
         ];
     }
 }

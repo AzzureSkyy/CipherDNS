@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,7 +8,8 @@ namespace CipherDNS;
 
 /// <summary>
 /// Injects a small script at the top of HTML pages that makes WebGL / WebGPU report an older GPU than the real one
-/// (see <see cref="Gpus"/>). Runs only on traffic the local proxy can read: plain HTTP, and HTTPS when the user opted in to
+/// (see <see cref="Gpus"/>), and makes the page see a different monitor / screen (see <see cref="Displays"/>) and the
+/// OS of the current browser identity (navigator.userAgent / platform / vendor / maxTouchPoints). Runs only on traffic the local proxy can read: plain HTTP, and HTTPS when the user opted in to
 /// the session-only local certificate. The script is allowed through a page's Content-Security-Policy by adding its
 /// SHA-256 hash, so the policy is not weakened for anything else. Nothing leaves the machine.
 /// Limits: only the reported names change (limits and extension lists still describe the real GPU); dedicated workers,
@@ -18,6 +20,7 @@ static class PageInjector
     const string Template = """
 (function(){
 var V=@@V@@,R=@@R@@,GV=@@GV@@,GA=@@GA@@,GD=@@GD@@;
+var SC=@@SC@@,DPR=@@DPR@@,NU=@@NU@@,NA=@@NA@@,NP=@@NP@@,NV=@@NV@@,NT=@@NT@@;
 try{
 var ts=Function.prototype.toString,nat=new WeakMap();
 var reg=function(w,o,n){try{nat.set(w,ts.call(o));if(n)Object.defineProperty(w,'name',{value:n,configurable:true})}catch(e){}return w};
@@ -52,19 +55,39 @@ def(P,'requestAdapterInfo',reg(w2,ri));
 }
 }
 }catch(e){}
+try{
+var acc=function(o,k,v){try{
+if(!o)return;
+var d=Object.getOwnPropertyDescriptor(o,k);
+if(d&&d.get){var g=function(){return v};reg(g,d.get,d.get.name);Object.defineProperty(o,k,{get:g,set:d.set,enumerable:d.enumerable,configurable:true})}
+}catch(e){}};
+var sp=window.Screen&&Screen.prototype;
+acc(sp,'width',SC[0]);acc(sp,'height',SC[1]);acc(sp,'availWidth',SC[2]);acc(sp,'availHeight',SC[3]);
+acc(sp,'colorDepth',SC[4]);acc(sp,'pixelDepth',SC[4]);acc(sp,'availLeft',0);acc(sp,'availTop',0);
+acc(window,'devicePixelRatio',DPR);
+var np=window.Navigator&&Navigator.prototype;
+acc(np,'userAgent',NU);acc(np,'appVersion',NA);acc(np,'platform',NP);acc(np,'vendor',NV);acc(np,'maxTouchPoints',NT);acc(np,'userAgentData',undefined);
+}catch(e){}
 try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}catch(e){}
 })();
 """;
 
     public static (string Text, string Hash) BuildScript(string host)
     {
+        var id = Identities.ForHost(host);
         var gpu = Gpus.ForHost(host);
-        var (vendor, renderer) = Gpus.Describe(gpu, Identities.ForHost(host));
+        var screen = Displays.ForHost(host);
+        var (vendor, renderer) = Gpus.Describe(gpu, id);
         static string J(string s) => JsonSerializer.Serialize(s);
+        static string N(double d) => d.ToString(CultureInfo.InvariantCulture);
         var text = Template.Replace("\r\n", "\n")
             .Replace("@@V@@", J(vendor)).Replace("@@R@@", J(renderer))
             .Replace("@@GV@@", J(gpu.Maker)).Replace("@@GA@@", J(gpu.Arch))
-            .Replace("@@GD@@", J(gpu.Model.Replace(" OpenGL Engine", "")));
+            .Replace("@@GD@@", J(gpu.Model.Replace(" OpenGL Engine", "")))
+            .Replace("@@SC@@", $"[{screen.Width},{screen.Height},{screen.AvailWidth},{screen.AvailHeight},{screen.Depth}]")
+            .Replace("@@DPR@@", N(screen.Dpr))
+            .Replace("@@NU@@", J(id.UserAgent)).Replace("@@NA@@", J(id.AppVersion)).Replace("@@NP@@", J(id.Platform))
+            .Replace("@@NV@@", J(id.Vendor)).Replace("@@NT@@", id.Touch.ToString(CultureInfo.InvariantCulture));
         return (text, "'sha256-" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(text))) + "'");
     }
 

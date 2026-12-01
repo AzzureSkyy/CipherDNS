@@ -49,12 +49,13 @@ static class HeaderProxy
     static MitmCa.Authority? authority;
     static int expiredLogged;
     static bool spoofGpu;
+    static bool obfuscateIds;
     static Action<string>? log;
     static string ourServer = "";
 
     public static bool IsRunning => listener != null;
 
-    public static void Start(Action<string>? logger, bool decryptHttps = false, bool spoofGpuDetails = false)
+    public static void Start(Action<string>? logger, bool decryptHttps = false, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false)
     {
         lock (gate)
         {
@@ -97,15 +98,17 @@ static class HeaderProxy
                     }
                 }
 
-                var port = Listen(ca, spoofGpu);
+                var port = Listen(ca, spoofGpu, obfuscateDeviceIds);
                 ourServer = ca != null ? $"http=127.0.0.1:{port};https=127.0.0.1:{port}" : $"http=127.0.0.1:{port}";
                 WriteBackup(ca);
                 ApplySettings();
                 Identities.NewSession();
                 log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}. Each new site gets the next of {Identities.All.Count} browser identities, in a fresh random order "
                     + (ca != null ? "(HTTP and HTTPS)." : "(plain HTTP only; HTTPS untouched)."));
+                if (obfuscateIds)
+                    log?.Invoke("Advertising IDs and device details (model, OS, screen) in readable requests are randomized to match the spoofed identity, per site.");
                 if (spoofGpu)
-                    log?.Invoke("GPU details are replaced with older models (one after another, in a random order) on "
+                    log?.Invoke("GPU, screen / monitor and OS details are replaced (macOS, iOS or Android; one after another, in a random order) on "
                         + (ca != null ? "HTTP and HTTPS pages." : "plain HTTP pages; turn on HTTPS scrubbing to cover HTTPS pages."));
             }
             catch (Exception ex)
@@ -130,9 +133,10 @@ static class HeaderProxy
     }
 
     /// <summary>Starts the listener only (no system settings). Also used by tests.</summary>
-    internal static int Listen(MitmCa.Authority? ca, bool spoofGpuDetails = false)
+    internal static int Listen(MitmCa.Authority? ca, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false)
     {
         spoofGpu = spoofGpuDetails;
+        obfuscateIds = obfuscateDeviceIds;
         var l = new TcpListener(IPAddress.Loopback, 0);
         l.Start();
         listener = l;
@@ -446,6 +450,11 @@ static class HeaderProxy
             if (page && (name.Equals("If-None-Match", StringComparison.OrdinalIgnoreCase) || name.Equals("If-Modified-Since", StringComparison.OrdinalIgnoreCase))) continue;
             if (Drop.Contains(name) || name.StartsWith("Sec-CH-", StringComparison.OrdinalIgnoreCase)
                 || name.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase)) continue;
+            if (obfuscateIds && Telemetry.TryHeader(name, value, host, out var replaced))
+            {
+                if (replaced != null) kept.Add($"{name}: {replaced}");
+                continue;
+            }
             kept.Add($"{name}: {value}");
         }
 
@@ -455,6 +464,7 @@ static class HeaderProxy
             kept.Add("Referer: " + referer);
 
         var sb = new StringBuilder();
+        if (obfuscateIds) path = Telemetry.RewritePath(path, host);
         sb.Append(method).Append(' ').Append(path).Append(' ').Append(version).Append("\r\n");
         sb.Append("Host: ").Append(host.Contains(':') ? $"[{host}]" : host).Append(port == defaultPort ? "" : ":" + port).Append("\r\n");
         foreach (var k in kept) sb.Append(k).Append("\r\n");

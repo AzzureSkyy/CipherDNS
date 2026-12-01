@@ -26,7 +26,10 @@ static class Program
         // Watches the main app; if it dies without cleaning up (crash, End Task, power loss of the process), put Windows back.
         var g = Array.IndexOf(args, "--guard");
         if (g >= 0 && g + 1 < args.Length && int.TryParse(args[g + 1], out var parent))
-            return Guard(parent);
+            return Guard(parent, g + 2 < args.Length && int.TryParse(args[g + 2], out var n) ? n : 0);
+
+        var cr = Array.IndexOf(args, "--crash-restarts");
+        if (cr >= 0 && cr + 1 < args.Length && int.TryParse(args[cr + 1], out var restarts)) crashRestarts = restarts;
 
         using var single = new Mutex(true, "CipherDNS.SingleInstance", out var first);
         if (!first)
@@ -35,22 +38,38 @@ static class Program
             return 0;
         }
         ApplicationConfiguration.Initialize();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.Run(new MainForm(args.Contains("--tray")));
         return 0;
     }
 
-    static int Guard(int parentPid)
+    static int crashRestarts;
+    const int MaxCrashRestarts = 5;
+
+    static int Guard(int parentPid, int restarts)
     {
+        int? exitCode = null;
         try
         {
             using var parent = System.Diagnostics.Process.GetProcessById(parentPid);
             parent.WaitForExit();
+            exitCode = parent.ExitCode;
         }
         catch { } // already gone
         Thread.Sleep(1500);
         // A clean exit already restored everything (nothing to do). A newly started copy repairs leftovers itself on launch.
         if (Mutex.TryOpenExisting("CipherDNS.SingleInstance", out var other)) { other.Dispose(); return 0; }
         Cleanup(removeStartup: false, killOthers: false);
+        // 0 = normal quit; 1 / -1 = ended on purpose (Task Manager, installer, Kill). Anything else is a crash: start again, fresh.
+        if (exitCode is not (null or 0 or 1 or -1) && restarts < MaxCrashRestarts && Environment.ProcessPath is { } exe)
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, $"--tray --crash-restarts {restarts + 1}")
+                { UseShellExecute = false })?.Dispose();
+            }
+            catch { }
+        }
         return 0;
     }
 
@@ -65,7 +84,7 @@ static class Program
         {
             var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cmd,
-                $"/c start \"\" /b \"{exe}\" --guard {Environment.ProcessId}")
+                $"/c start \"\" /b \"{exe}\" --guard {Environment.ProcessId} {crashRestarts}")
             { UseShellExecute = false, CreateNoWindow = true })?.Dispose();
         }
         catch { guardStarted = false; }
