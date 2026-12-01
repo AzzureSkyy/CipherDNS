@@ -36,6 +36,11 @@ public sealed class MainForm : Form
         Text = "Mask TCP/IP fingerprint (TTL, timestamps)", AutoSize = true, Checked = true,
         ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
     };
+    readonly CheckBox scrubHttp = new()
+    {
+        Text = "Scrub HTTP headers (plain HTTP only)", AutoSize = true, Checked = true,
+        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
+    };
     readonly NotifyIcon tray = new() { Text = "CipherDNS", Visible = true };
     readonly Icon iconOn = AppIcon.Create(true), iconOff = AppIcon.Create(false);
     readonly CheckBox runAtStartup = new()
@@ -78,7 +83,7 @@ public sealed class MainForm : Form
         list.ColumnWidthChanging += (_, e) => { e.Cancel = true; e.NewWidth = list.Columns[e.ColumnIndex].Width; };
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 12) };
-        buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, lockDns, maskTcp, runAtStartup]);
+        buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, lockDns, maskTcp, scrubHttp, runAtStartup]);
                 runAtStartup.Checked = Startup.IsEnabled();
                 _ = Task.Run(Startup.UpgradeIfNeeded);
                 runAtStartup.CheckedChanged += (_, _) =>
@@ -265,7 +270,7 @@ public sealed class MainForm : Form
             try
             {
                 Append($"Starting DNSCrypt with {provider.Name}...");
-                engine.Start(provider, blockIpv6.Checked, lockDns.Checked, maskTcp.Checked);
+                engine.Start(provider, blockIpv6.Checked, lockDns.Checked, maskTcp.Checked, scrubHttp.Checked);
             }
             catch (Exception e)
             {

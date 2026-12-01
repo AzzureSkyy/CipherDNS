@@ -35,6 +35,17 @@ Edit `Providers.cs` to add more; names come from the official
   Limits: the TCP option *order*, SYN window size and MSS are fixed by the Windows kernel (changing them needs a
   packet-rewriting driver), so this makes the fingerprint generic/inconsistent rather than a perfect impersonation,
   and a site comparing it with your browser's User-Agent could notice the mismatch.
+- **HTTP header scrubbing** (on by default, checkbox): a small local proxy on `127.0.0.1` (random port) is set as the
+  per-user Windows proxy for the `http` scheme only. For plain-HTTP requests it replaces `User-Agent`
+  (a common Linux/Firefox string, consistent with the TTL mask) and `Accept-Language`, and removes Client Hints
+  (`Sec-CH-*`, `Device-Memory`, ...), `Via`, `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `From` and any cross-site
+  `Referer`. LAN and loopback addresses bypass it. Your previous proxy settings are saved in `%TEMP%` and restored on
+  disconnect/quit, or on the next launch after a crash; if another proxy or PAC script is already configured, scrubbing
+  is skipped rather than overriding it.
+  Limits: **HTTPS is end-to-end encrypted, so its headers cannot be changed from outside and CipherDNS deliberately
+  doesn't decrypt it** (that would need a root certificate and break pinned apps). For HTTPS header/browser
+  fingerprinting use a browser built for it (Firefox `privacy.resistFingerprinting`, Brave, Tor Browser).
+  Only apps that honour the Windows proxy setting (browsers, most desktop apps) are affected.
 - Nothing is stored in AppData and the last-used service is not remembered. The `--tray` logon start
   always connects to Automatic (retrying a few times if the network isn't up yet).
 - Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash
