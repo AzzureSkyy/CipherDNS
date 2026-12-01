@@ -15,4 +15,13 @@
 	<None Include="engine\**" CopyToOutputDirectory="PreserveNewest" LinkBase="engine" />
   </ItemGroup>
 
+  <!-- On a fresh clone the engine isn't in the repo; download it (checksum-verified) before building. -->
+  <Target Name="FetchEngine" BeforeTargets="BeforeBuild" Condition="'$(OS)' == 'Windows_NT' And !Exists('$(MSBuildProjectDirectory)\engine\dnscrypt-proxy.exe')">
+	<Message Importance="high" Text="Downloading the dnscrypt-proxy engine..." />
+	<Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\get-engine.ps1&quot;" />
+	<ItemGroup>
+	  <None Include="engine\**" CopyToOutputDirectory="PreserveNewest" LinkBase="engine" />
+	</ItemGroup>
+  </Target>
+
 </Project>

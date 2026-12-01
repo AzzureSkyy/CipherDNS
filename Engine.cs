@@ -102,6 +102,7 @@ public sealed class Engine : IDisposable
         this.lockDns = lockDns;
         this.maskTcp = maskTcp;
         KillOrphanEngines();
+        Preflight();
         ResetRunDir();
         File.WriteAllText(ConfigPath, BuildConfig(provider, blockIpv6));
         SeedResolverList();
@@ -236,8 +237,8 @@ public sealed class Engine : IDisposable
         if (provider.ResolverNames.Length > 0)
             sb.AppendLine("server_names = [" +
                 string.Join(", ", provider.ResolverNames.Select(n => $"'{n}'")) + "]");
+        sb.AppendLine("listen_addresses = ['127.0.0.1:53'" + (HasIpv6Loopback ? ", '[::1]:53'" : "") + "]");
         sb.AppendLine("""
-            listen_addresses = ['127.0.0.1:53', '[::1]:53']
             max_clients = 250
             ipv4_servers = true
             ipv6_servers = false
@@ -252,7 +253,7 @@ public sealed class Engine : IDisposable
             keepalive = 30
             lb_strategy = 'p2'
             cert_refresh_delay = 240
-            bootstrap_resolvers = ['9.9.9.11:53', '8.8.8.8:53']
+            bootstrap_resolvers = ['9.9.9.11:53', '1.1.1.1:53', '8.8.8.8:53']
             ignore_system_dns = true
             netprobe_timeout = 60
             netprobe_address = '9.9.9.9:53'
@@ -335,7 +336,7 @@ public sealed class Engine : IDisposable
               $"(Get-NetFirewallRule -DisplayName '{LockRule}' -PolicyStore ActiveStore | Select-Object -First 1).PrimaryStatus");
         Log?.Invoke(status.Trim() == "OK"
             ? "Plain DNS to other servers is blocked by the firewall."
-            : "Firewall rules aren't enforced on this PC (another firewall is active); relying on the DNS policy.");
+            : "The firewall rule isn't being enforced on this PC (Windows Firewall is off or managed by another product); relying on the DNS policy.");
     }
 
     static void RemoveDnsLock()
@@ -365,7 +366,7 @@ public sealed class Engine : IDisposable
                 File.AppendAllLines(BackupPath,
                     [$"{a.Name}\t{(dhcp ? "dhcp" : string.Join(",", original.Select(d => d.ToString())))}"]);
             }
-            RunPs($"Set-DnsClientServerAddress -InterfaceAlias '{a.Name}' -ServerAddresses ('127.0.0.1','::1')");
+            RunPs($"Set-DnsClientServerAddress -InterfaceAlias '{Q(a.Name)}' -ServerAddresses ({DnsTargets})");
             Log?.Invoke($"DNS for '{a.Name}' set to CipherDNS.");
             changed = true;
         }
@@ -407,8 +408,8 @@ public sealed class Engine : IDisposable
             var servers = parts[1].Split(',', StringSplitOptions.RemoveEmptyEntries)
                 .Where(s => IPAddress.TryParse(s, out var ip) && !IPAddress.IsLoopback(ip)).ToArray();
             var cmd = parts[1] == "dhcp" || servers.Length == 0
-                ? $"Set-DnsClientServerAddress -InterfaceAlias '{parts[0]}' -ResetServerAddresses"
-                : $"Set-DnsClientServerAddress -InterfaceAlias '{parts[0]}' -ServerAddresses ({string.Join(",", servers.Select(s => $"'{s}'"))})";
+                ? $"Set-DnsClientServerAddress -InterfaceAlias '{Q(parts[0])}' -ResetServerAddresses"
+                : $"Set-DnsClientServerAddress -InterfaceAlias '{Q(parts[0])}' -ServerAddresses ({string.Join(",", servers.Select(s => $"'{s}'"))})";
             RunPs(cmd);
             Log?.Invoke($"DNS for '{parts[0]}' restored.");
         }
@@ -430,16 +431,68 @@ public sealed class Engine : IDisposable
 
     internal static string RunPs(string command)
     {
-        var psi = new ProcessStartInfo("powershell.exe",
-            $"-NoProfile -NonInteractive -Command \"{command.Replace("\"", "\\\"")}\"")
+        // Encoded command + absolute path: no quoting problems with odd adapter names and no dependence on PATH.
+        var exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
+        var psi = new ProcessStartInfo(File.Exists(exe) ? exe : "powershell.exe",
+            $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}")
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
         };
         using var p = Process.Start(psi)!;
+        p.ErrorDataReceived += (_, _) => { };
+        p.BeginErrorReadLine();
         var output = p.StandardOutput.ReadToEnd();
         p.WaitForExit(15000);
         return output;
+    }
+
+    static string Q(string s) => s.Replace("'", "''");
+
+    // Machines with IPv6 disabled can't listen on [::1]; including it would stop the engine from starting.
+    static readonly bool HasIpv6Loopback = CheckIpv6Loopback();
+
+    static bool CheckIpv6Loopback()
+    {
+        try
+        {
+            if (!System.Net.Sockets.Socket.OSSupportsIPv6) return false;
+            using var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetworkV6,
+                System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+            s.Bind(new IPEndPoint(IPAddress.IPv6Loopback, 0));
+            return true;
+        }
+        catch { return false; }
+    }
+
+    static string DnsTargets => HasIpv6Loopback ? "'127.0.0.1','::1'" : "'127.0.0.1'";
+
+    // Fails early with a readable reason instead of the engine dying silently.
+    void Preflight()
+    {
+        var exe = Path.Combine(engineDir, "dnscrypt-proxy.exe");
+        if (!File.Exists(exe))
+            throw new FileNotFoundException(
+                "The DNS engine is missing. Run get-engine.ps1 (or rebuild the project) to download it into the 'engine' folder.");
+        try
+        {
+            using var udp = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
+                System.Net.Sockets.SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
+            udp.Bind(new IPEndPoint(IPAddress.Loopback, 53));
+            var tcp = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 53);
+            tcp.Start();
+            tcp.Stop();
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            var owner = RunPs("Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue | " +
+                "ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } | Select-Object -Unique")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            throw new InvalidOperationException("Port 53 on this PC is already in use" +
+                (owner.Length > 0 ? $" by {string.Join(", ", owner)}" : "") +
+                ". Stop that program (or its DNS service) and connect again.");
+        }
     }
 
     /// <summary>Resolves a name through the local engine to confirm it is answering.</summary>

@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace CipherDNS;
 
 /// <summary>
@@ -21,8 +19,8 @@ static class TcpStack
         {
             var hop4 = ReadInt("(Get-NetIPv4Protocol).DefaultHopLimit");
             var hop6 = ReadInt("(Get-NetIPv6Protocol).DefaultHopLimit");
-            var ts = Regex.Match(Engine.RunPs("netsh int tcp show global"), @"Timestamps\s*:\s*(enabled|disabled)",
-                RegexOptions.IgnoreCase).Groups[1].Value.ToLowerInvariant();
+            // Get-NetTCPSetting returns the same enum names on every Windows language (netsh's text is localized).
+            var ts = Engine.RunPs("(Get-NetTCPSetting -SettingName Internet).Timestamps").Trim().ToLowerInvariant();
             Directory.CreateDirectory(Path.GetDirectoryName(BackupPath)!);
             File.WriteAllLines(BackupPath, [$"hop4={hop4}", $"hop6={hop6}", $"ts={ts}"]);
         }

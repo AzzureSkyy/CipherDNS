@@ -43,11 +43,21 @@ Edit `Providers.cs` to add more; names come from the official
 - Requires administrator rights (port 53 and adapter DNS changes).
 
 ## Setup
+Requires 64-bit Windows 10/11 and the .NET 10 SDK (`global.json` pins SDK 10).
 ```
-powershell -ExecutionPolicy Bypass -File get-engine.ps1
 dotnet build -c Release
 ```
-Run `bin\Release\net10.0-windows\CipherDNS.exe`.
+The build downloads the pinned, SHA-256-verified `dnscrypt-proxy` engine into `engine\` if it is missing
+(or run `get-engine.ps1` yourself). Run `bin\Release\net10.0-windows\CipherDNS.exe`.
+
+To run on a machine without .NET installed, publish a self-contained build:
+```
+dotnet publish -p:PublishProfile=win-x64
+```
+Copy `bin\publish\win-x64\` (the exe plus `engine\`) anywhere.
+
+Starting checks give clear errors instead of failing silently: missing engine files, or another program
+already using 127.0.0.1:53 (the owning process is named). IPv6 loopback (`::1`) is used only if the machine has it.
 
 If you use an outbound-blocking firewall, allow `engine\dnscrypt-proxy.exe` for **TCP and UDP**.
 
