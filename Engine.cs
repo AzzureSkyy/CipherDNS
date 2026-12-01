@@ -15,6 +15,7 @@ public sealed class Engine : IDisposable
     Process? process;
     bool ready;
     bool lockDns;
+    bool maskTcp;
     System.Threading.Timer? watchdog;
 
     public event Action<string>? Log;
@@ -95,10 +96,11 @@ public sealed class Engine : IDisposable
         catch { }
     }
 
-    public void Start(Provider provider, bool blockIpv6, bool lockDns = true)
+    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true)
     {
         Stop(restoreDns: false);
         this.lockDns = lockDns;
+        this.maskTcp = maskTcp;
         KillOrphanEngines();
         ResetRunDir();
         File.WriteAllText(ConfigPath, BuildConfig(provider, blockIpv6));
@@ -374,6 +376,7 @@ public sealed class Engine : IDisposable
     {
         EnforceDns();
         if (lockDns) AddDnsLock();
+        if (maskTcp) TcpStack.Apply(Log);
     }
 
     void Watchdog()
@@ -394,6 +397,7 @@ public sealed class Engine : IDisposable
 
     public void RestoreWindowsDns()
     {
+        TcpStack.Restore(Log);
         RemoveDnsLock();
         if (!File.Exists(BackupPath)) return;
         foreach (var line in File.ReadAllLines(BackupPath))
@@ -424,7 +428,7 @@ public sealed class Engine : IDisposable
         return servers.All(s => IPAddress.TryParse(s, out var ip) && IPAddress.IsLoopback(ip));
     }
 
-    static string RunPs(string command)
+    internal static string RunPs(string command)
     {
         var psi = new ProcessStartInfo("powershell.exe",
             $"-NoProfile -NonInteractive -Command \"{command.Replace("\"", "\\\"")}\"")

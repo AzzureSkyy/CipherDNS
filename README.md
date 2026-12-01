@@ -28,6 +28,13 @@ Edit `Providers.cs` to add more; names come from the official
   network changes and every few seconds. "Lock DNS" also adds a catch-all Windows name-resolution policy so all
   lookups go to the engine whatever a VPN sets, plus a best-effort firewall rule blocking other plain DNS
   (some third-party firewalls stop Windows from enforcing it; the log says which case applies).
+- **TCP/IP fingerprint masking** (on by default, checkbox): once connected, sets the initial TTL/hop limit to 64
+  and turns on TCP timestamps, so outgoing connections no longer look like stock Windows (TTL 128, no timestamps)
+  to p0f-style fingerprinting sites. A VPN doesn't hide this because it forwards your TCP packets unchanged.
+  Originals are saved in `%TEMP%` and restored on disconnect/quit, or on the next launch after a crash.
+  Limits: the TCP option *order*, SYN window size and MSS are fixed by the Windows kernel (changing them needs a
+  packet-rewriting driver), so this makes the fingerprint generic/inconsistent rather than a perfect impersonation,
+  and a site comparing it with your browser's User-Agent could notice the mismatch.
 - Nothing is stored in AppData and the last-used service is not remembered. The `--tray` logon start
   always connects to Automatic (retrying a few times if the network isn't up yet).
 - Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash
