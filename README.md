@@ -4,6 +4,14 @@ Personal Windows tray app for encrypted DNS using the DNSCrypt protocol.
 It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy) engine
 (ISC licence) and lets you pick a DNSCrypt service from a list.
 
+## Download
+**[Get the Windows installer: CipherDNS-Setup-1.1.0.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
+
+Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
+The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
+It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
+SHA-256 of 1.1.0: `FE73FA59656DA4691E13426987C7A4AC321804025DA9013978D18785FFF061DF`.
+
 ## Services
 | Service | Type |
 |---|---|
@@ -119,7 +127,7 @@ dotnet publish -p:PublishProfile=win-x64
 Copy `bin\publish\win-x64\` (the exe plus `engine\`) anywhere.
 
 ### Installer
-`installer\build-installer.ps1` publishes the app and builds `bin\installer\CipherDNS-Setup-<version>.exe` with
+`installer\build-installer.ps1` (scripts in the `installer\` folder) publishes the app and builds `bin\installer\CipherDNS-Setup-<version>.exe` with
 [Inno Setup 6](https://jrsoftware.org/isinfo.php) (free; install it first). The installer lets you choose the install
 folder, can add a desktop shortcut, start-at-sign-in and the local root certificate (Firefox policy included), and puts
 `unins000.exe` in the install folder. Installing over a running copy, or uninstalling, first stops it and restores
