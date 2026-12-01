@@ -3,7 +3,7 @@
 public sealed class MainForm : Form
 {
     readonly Engine engine = new();
-    readonly ListView list = new()
+    readonly ListView list = new BufferedListView()
     {
         View = View.Details, FullRowSelect = true, MultiSelect = false, Dock = DockStyle.Fill,
         HideSelection = false, OwnerDraw = true, BorderStyle = BorderStyle.None,
@@ -25,6 +25,11 @@ public sealed class MainForm : Form
     {
         Text = "Block IPv6 lookups (AAAA)", AutoSize = true, Checked = true,
         ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(8, 6, 0, 0),
+    };
+    readonly CheckBox lockDns = new()
+    {
+        Text = "Lock DNS (override VPN DNS)", AutoSize = true, Checked = true,
+        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
     };
     readonly NotifyIcon tray = new() { Text = "CipherDNS", Visible = true };
     readonly Icon iconOn = AppIcon.Create(true), iconOff = AppIcon.Create(false);
@@ -65,9 +70,10 @@ public sealed class MainForm : Form
         list.DrawColumnHeader += DrawHeader;
         list.DrawSubItem += DrawRow;
         list.Resize += (_, _) => FitLastColumn();
+        list.ColumnWidthChanging += (_, e) => { e.Cancel = true; e.NewWidth = list.Columns[e.ColumnIndex].Width; };
 
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = new Padding(0, 12, 0, 12) };
-        buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, runAtStartup]);
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 12) };
+        buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, lockDns, runAtStartup]);
                 runAtStartup.Checked = Startup.IsEnabled();
                 runAtStartup.CheckedChanged += (_, _) =>
                 {
@@ -108,11 +114,46 @@ public sealed class MainForm : Form
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => ShowWindow();
 
-        engine.Log += line => BeginInvoke(() => Append(line));
+        engine.Log += line => Ui(() => Append(line));
+        engine.Ready += () => Ui(() =>
+        {
+            UpdateStatus();
+            if (engine.Current is { } p) Toast.Show("CipherDNS protected", $"Encrypted DNS via {p.Name}", true);
+        });
+        engine.Died += wasReady => Ui(() =>
+        {
+            UpdateStatus();
+            if (!wasReady && startHidden && retriesLeft-- > 0)
+            {
+                Append("Retrying in 10 seconds...");
+                retryTimer.Start();
+            }
+        });
+        retryTimer.Tick += (_, _) => { retryTimer.Stop(); ConnectAuto(); };
+        vpnTimer.Tick += (_, _) =>
+        {
+            var vpn = Engine.ActiveVpnName();
+            if (vpn == lastVpn) return;
+            lastVpn = vpn;
+            UpdateStatus();
+        };
+        vpnTimer.Start();
         // A crash last time could leave Windows pointed at 127.0.0.1 with nothing listening.
         engine.RestoreWindowsDns();
+        engine.CleanupStale();
         UpdateStatus();
     }
+
+    void Ui(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(action); } catch (InvalidOperationException) { }
+    }
+
+    readonly System.Windows.Forms.Timer retryTimer = new() { Interval = 10_000 };
+    readonly System.Windows.Forms.Timer vpnTimer = new() { Interval = 3_000 };
+    string? lastVpn;
+    int retriesLeft = 6;
 
     protected override void OnHandleCreated(EventArgs e)
         {
@@ -146,9 +187,14 @@ public sealed class MainForm : Form
         {
             if (reconnectTried || engine.Running) return;
             reconnectTried = true;
-            // At logon always pick the engine's fastest no-log DNSSEC server.
-            var name = startHidden ? Providers.All.First(p => p.Category == "Auto").Name : Startup.LastProvider;
-            var item = list.Items.Cast<ListViewItem>().FirstOrDefault(i => ((Provider)i.Tag!).Name == name);
+            // Nothing is remembered between runs; only the logon (--tray) start connects, using the engine's fastest no-log DNSSEC server.
+            if (startHidden) ConnectAuto();
+        }
+
+        void ConnectAuto()
+        {
+            if (engine.Running) return;
+            var item = list.Items.Cast<ListViewItem>().FirstOrDefault(i => ((Provider)i.Tag!).Category == "Auto");
             if (item is null) return;
             list.SelectedItems.Clear();
             item.Selected = true;
@@ -167,8 +213,17 @@ public sealed class MainForm : Form
         void FitLastColumn()
         {
             if (list.Columns.Count < 3) return;
-            int used = list.Columns[0].Width + list.Columns[1].Width;
-            list.Columns[2].Width = Math.Max(120, list.ClientSize.Width - used - 4);
+            int width = list.ClientSize.Width;
+            if (width <= 0) return;
+            // Columns scale with the window; the description takes whatever is left.
+            int service = Math.Clamp((int)(width * 0.28), 150, 320);
+            int type = Math.Clamp((int)(width * 0.12), 80, 140);
+            list.BeginUpdate();
+            list.Columns[0].Width = service;
+            list.Columns[1].Width = type;
+            list.Columns[2].Width = Math.Max(120, width - service - type);
+            list.EndUpdate();
+            list.Invalidate();
         }
 
         static readonly Font headerFont = new("Segoe UI Semibold", 9f);
@@ -187,7 +242,7 @@ public sealed class MainForm : Form
         void DrawRow(object? sender, DrawListViewSubItemEventArgs e)
         {
             bool selected = e.Item!.Selected;
-            bool active = engine.Running && e.Item.Tag is Provider p && p == engine.Current;
+            bool active = engine.IsReady && e.Item.Tag is Provider p && p == engine.Current;
             using var back = new SolidBrush(selected ? Theme.Selected : Theme.Input);
             e.Graphics.FillRectangle(back, e.Bounds);
             var color = e.ColumnIndex == 0 ? (active ? Theme.Accent : Theme.Text) : (selected ? Theme.Text : Theme.Muted);
@@ -204,9 +259,7 @@ public sealed class MainForm : Form
             try
             {
                 Append($"Starting DNSCrypt with {provider.Name}...");
-                engine.Start(provider, blockIpv6.Checked);
-                Startup.SaveLastProvider(provider.Name);
-                Toast.Show("CipherDNS protected", $"Encrypted DNS via {provider.Name}", true);
+                engine.Start(provider, blockIpv6.Checked, lockDns.Checked);
             }
             catch (Exception e)
             {
@@ -218,30 +271,38 @@ public sealed class MainForm : Form
 
         void Disconnect()
         {
+            retryTimer.Stop();
             engine.Stop();
-            Startup.SaveLastProvider(null);
             Append("Disconnected; Windows DNS restored.");
             UpdateStatus();
         }
 
         void UpdateStatus()
         {
-            var on = engine.Running;
-            status.Text = on ? "Protected" : "Not protected";
-            status.ForeColor = on ? Theme.Accent : Theme.Danger;
-            subtitle.Text = on ? $"Encrypted DNS via {engine.Current!.Name}" : "Using normal Windows DNS. Pick a service and press Connect.";
+            var on = engine.IsReady;
+            var starting = engine.Running && !on;
+            status.Text = on ? "Protected" : starting ? "Connecting..." : "Not protected";
+            status.ForeColor = on ? Theme.Accent : starting ? Theme.Muted : Theme.Danger;
+            subtitle.Text = on ? $"Encrypted DNS via {engine.Current!.Name}"
+                : starting ? "Starting the engine; Windows DNS is unchanged until it is ready."
+                : "Using normal Windows DNS. Pick a service and press Connect.";
+            lastVpn = Engine.ActiveVpnName();
+            if (lastVpn != null) subtitle.Text += $"  |  VPN: {lastVpn}";
             badge.Image?.Dispose();
             badge.Image = (on ? iconOn : iconOff).ToBitmap();
             tray.Icon = on ? iconOn : iconOff;
             var tip = on ? $"CipherDNS: {engine.Current!.Name}" : "CipherDNS: off";
             tray.Text = tip.Length > 63 ? tip[..63] : tip;
-            disconnect.Enabled = test.Enabled = on;
+            disconnect.Enabled = engine.Running;
+            test.Enabled = on;
             list.Invalidate();
         }
 
         void Append(string line)
         {
             log.AppendText($"{DateTime.Now:HH:mm:ss}  {line}{Environment.NewLine}");
+            // Keep the in-memory log short; nothing is written to disk.
+            if (log.Lines.Length > 500) log.Lines = log.Lines[^300..];
         }
 
         void ShowWindow() { Show(); WindowState = FormWindowState.Normal; Activate(); }
@@ -255,8 +316,11 @@ public sealed class MainForm : Form
                 Toast.Show("CipherDNS", "Still running in the tray.", engine.Running);
                 return;
             }
+            retryTimer.Stop();
+            vpnTimer.Stop();
             engine.Dispose();
             tray.Visible = false;
             base.OnFormClosing(e);
         }
     }
+

@@ -7,8 +7,6 @@ namespace CipherDNS;
 static class Startup
 {
     const string TaskName = "CipherDNS";
-    static readonly string LastFile = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CipherDNS", "last-provider.txt");
 
     public static bool IsEnabled() => Schtasks($"/Query /TN \"{TaskName}\"") == 0;
 
@@ -17,16 +15,6 @@ static class Startup
         if (!enable) return Schtasks($"/Delete /TN \"{TaskName}\" /F") == 0;
         var exe = Environment.ProcessPath!;
         return Schtasks($"/Create /TN \"{TaskName}\" /TR \"\\\"{exe}\\\" --tray\" /SC ONLOGON /RL HIGHEST /F") == 0;
-    }
-
-    public static string? LastProvider =>
-        File.Exists(LastFile) ? File.ReadAllText(LastFile).Trim() : null;
-
-    public static void SaveLastProvider(string? name)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(LastFile)!);
-        if (name is null) File.Delete(LastFile);
-        else File.WriteAllText(LastFile, name);
     }
 
     static int Schtasks(string args)

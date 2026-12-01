@@ -20,10 +20,19 @@ Edit `Providers.cs` to add more; names come from the official
 [public resolvers list](https://dnscrypt.info/public-servers).
 
 ## What it does
-- **Connect:** writes a config to `%AppData%\CipherDNS`, starts the engine on `127.0.0.1:53`,
-  saves each adapter's DNS settings, then points Windows DNS at the engine.
-- **Disconnect / Quit:** stops the engine and restores the saved DNS settings.
-- Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash.
+- **Connect:** writes a throwaway config to `%TEMP%\CipherDNS`, starts the engine on `127.0.0.1:53`,
+  and only once the engine reports a live server saves each adapter's DNS settings and points Windows DNS at it.
+  If the engine fails to start or dies, Windows DNS is left alone / restored automatically.
+- **Disconnect / Quit:** stops the engine, restores the saved DNS settings and deletes the temp files.
+- **VPN-proof DNS:** every active adapter (including any VPN's) is pointed at the engine and re-checked on
+  network changes and every few seconds. "Lock DNS" also adds a catch-all Windows name-resolution policy so all
+  lookups go to the engine whatever a VPN sets, plus a best-effort firewall rule blocking other plain DNS
+  (some third-party firewalls stop Windows from enforcing it; the log says which case applies).
+- Nothing is stored in AppData and the last-used service is not remembered. The `--tray` logon start
+  always connects to Automatic (retrying a few times if the network isn't up yet).
+- Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash
+  and stops any orphaned engine still holding port 53.
+- Optional: put `public-resolvers.md` and `public-resolvers.md.minisig` in `engine\` to seed the resolver list.
 - Requires administrator rights (port 53 and adapter DNS changes).
 
 ## Setup

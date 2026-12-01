@@ -9,52 +9,223 @@ namespace CipherDNS;
 public sealed class Engine : IDisposable
 {
     readonly string engineDir = Path.Combine(AppContext.BaseDirectory, "engine");
-    readonly string dataDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CipherDNS");
+    // Everything the app writes lives in %TEMP% and is removed on disconnect; nothing is kept in AppData.
+    readonly string tempDir = Path.Combine(Path.GetTempPath(), "CipherDNS");
+    readonly object gate = new();
     Process? process;
+    bool ready;
+    bool lockDns;
+    System.Threading.Timer? watchdog;
 
     public event Action<string>? Log;
+    /// <summary>Engine is answering and Windows DNS points at it.</summary>
+    public event Action? Ready;
+    /// <summary>Engine exited on its own (argument: whether it had been ready).</summary>
+    public event Action<bool>? Died;
     public bool Running => process is { HasExited: false };
+    public bool IsReady => ready && Running;
     public Provider? Current { get; private set; }
 
-    string ConfigPath => Path.Combine(dataDir, "dnscrypt-proxy.toml");
-    string BackupPath => Path.Combine(dataDir, "dns-backup.txt");
+    string RunDir => Path.Combine(tempDir, "run");
+    string ConfigPath => Path.Combine(RunDir, "dnscrypt-proxy.toml");
+    string BackupPath => Path.Combine(tempDir, "dns-backup.txt");
 
-    public void Start(Provider provider, bool blockIpv6)
+    public Engine()
+    {
+        MigrateLegacyData();
+        // A VPN connecting or reconnecting changes adapters and DNS; re-apply right away instead of waiting for the next check.
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+    }
+
+    void OnNetworkChanged(object? sender, EventArgs e) =>
+        _ = Task.Run(async () => { await Task.Delay(700); Watchdog(); });
+
+    // Older versions kept state in %AppData%\CipherDNS. Keep its DNS backup so DNS can still be restored, then remove the folder.
+    void MigrateLegacyData()
+    {
+        try
+        {
+            var legacy = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CipherDNS");
+            if (!Directory.Exists(legacy)) return;
+            var old = Path.Combine(legacy, "dns-backup.txt");
+            if (File.Exists(old) && !File.Exists(BackupPath))
+            {
+                Directory.CreateDirectory(tempDir);
+                File.Copy(old, BackupPath);
+            }
+            Directory.Delete(legacy, recursive: true);
+        }
+        catch { }
+    }
+
+    // A crashed session can leave an engine holding port 53, which makes every later start fail.
+    void KillOrphanEngines()
+    {
+        var exe = Path.GetFullPath(Path.Combine(engineDir, "dnscrypt-proxy.exe"));
+        foreach (var p in Process.GetProcessesByName("dnscrypt-proxy"))
+        {
+            try
+            {
+                if (string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase))
+                {
+                    p.Kill(entireProcessTree: true);
+                    p.WaitForExit(3000);
+                }
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+    }
+
+    void ResetRunDir()
+    {
+        try { if (Directory.Exists(RunDir)) Directory.Delete(RunDir, recursive: true); } catch { }
+        Directory.CreateDirectory(RunDir);
+    }
+
+    void DeleteTempData()
+    {
+        try { if (Directory.Exists(RunDir)) Directory.Delete(RunDir, recursive: true); } catch { }
+        try
+        {
+            if (Directory.Exists(tempDir) && !Directory.EnumerateFileSystemEntries(tempDir).Any())
+                Directory.Delete(tempDir);
+        }
+        catch { }
+    }
+
+    public void Start(Provider provider, bool blockIpv6, bool lockDns = true)
     {
         Stop(restoreDns: false);
-        Directory.CreateDirectory(dataDir);
+        this.lockDns = lockDns;
+        KillOrphanEngines();
+        ResetRunDir();
         File.WriteAllText(ConfigPath, BuildConfig(provider, blockIpv6));
+        SeedResolverList();
         var psi = new ProcessStartInfo(Path.Combine(engineDir, "dnscrypt-proxy.exe"),
             $"-config \"{ConfigPath}\"")
         {
-            WorkingDirectory = dataDir,
+            WorkingDirectory = RunDir,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        process.OutputDataReceived += (_, e) => { if (e.Data != null) Log?.Invoke(e.Data); };
-        process.ErrorDataReceived += (_, e) => { if (e.Data != null) Log?.Invoke(e.Data); };
-        process.Exited += (_, _) => Log?.Invoke("Engine stopped.");
-        process.Start();
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        Current = provider;
-        PointWindowsDnsHere();
+        var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        proc.OutputDataReceived += (_, e) => OnEngineLine(proc, e.Data);
+        proc.ErrorDataReceived += (_, e) => OnEngineLine(proc, e.Data);
+        proc.Exited += (_, _) => OnEngineExited(proc);
+        lock (gate)
+        {
+            ready = false;
+            process = proc;
+            Current = provider;
+        }
+        proc.Start();
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        _ = Task.Run(() => WaitUntilServing(proc));
+    }
+
+    // Sends a real lookup to the engine; Windows DNS is only redirected once it answers, otherwise DNS would go dead.
+    async Task WaitUntilServing(Process proc)
+    {
+        var query = new byte[] { 0x43, 0x49, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0,
+            7, (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e', 3, (byte)'c', (byte)'o', (byte)'m', 0, 0, 1, 0, 1 };
+        while (process == proc)
+        {
+            try
+            {
+                using var udp = new System.Net.Sockets.UdpClient();
+                udp.Connect(IPAddress.Loopback, 53);
+                await udp.SendAsync(query);
+                using var cts = new CancellationTokenSource(2000);
+                var reply = (await udp.ReceiveAsync(cts.Token)).Buffer;
+                // NOERROR with at least one answer record.
+                if (reply.Length > 12 && (reply[3] & 0x0F) == 0 && (reply[6] | reply[7]) != 0)
+                {
+                    MarkReady(proc);
+                    return;
+                }
+            }
+            catch { }
+            await Task.Delay(1000);
+        }
+    }
+
+    void MarkReady(Process proc)
+    {
+        lock (gate)
+        {
+            if (process != proc || ready) return;
+            try { PointWindowsDnsHere(); }
+            catch (Exception e) { Log?.Invoke("Could not change Windows DNS: " + e.Message); return; }
+            ready = true;
+            watchdog = new System.Threading.Timer(_ => Watchdog(), null, 4000, 4000);
+        }
+        Ready?.Invoke();
+    }
+
+    // Starts with a bundled copy of the signed resolver list (if present) so connecting doesn't depend on a download.
+    void SeedResolverList()
+    {
+        foreach (var name in new[] { "public-resolvers.md", "public-resolvers.md.minisig" })
+        {
+            var src = Path.Combine(engineDir, name);
+            if (File.Exists(src)) File.Copy(src, Path.Combine(RunDir, name), overwrite: true);
+        }
+    }
+
+    void OnEngineLine(Process proc, string? line)
+    {
+        if (line == null) return;
+        Log?.Invoke(line);
+    }
+
+    void OnEngineExited(Process proc)
+    {
+        bool wasReady;
+        lock (gate)
+        {
+            if (process != proc) return; // stopped on purpose
+            wasReady = ready;
+            ready = false;
+            process = null;
+            Current = null;
+            watchdog?.Dispose();
+            watchdog = null;
+            try { RestoreWindowsDns(); } catch { }
+            DeleteTempData();
+        }
+        proc.Dispose();
+        Log?.Invoke(wasReady ? "Engine stopped unexpectedly; Windows DNS restored." : "Engine exited before it was ready.");
+        Died?.Invoke(wasReady);
     }
 
     public void Stop(bool restoreDns = true)
     {
-        if (restoreDns) RestoreWindowsDns();
-        if (process is { HasExited: false })
+        Process? p;
+        lock (gate)
         {
-            try { process.Kill(entireProcessTree: true); process.WaitForExit(3000); } catch { }
+            p = process;
+            process = null;
+            ready = false;
+            Current = null;
+            watchdog?.Dispose();
+            watchdog = null;
         }
-        process?.Dispose();
-        process = null;
-        Current = null;
+        if (p is { HasExited: false })
+        {
+            try { p.Kill(entireProcessTree: true); p.WaitForExit(3000); } catch { }
+        }
+        p?.Dispose();
+        if (restoreDns)
+        {
+            RestoreWindowsDns();
+            DeleteTempData();
+        }
+        else RemoveDnsLock();
     }
 
     static string BuildConfig(Provider provider, bool blockIpv6)
@@ -111,44 +282,129 @@ public sealed class Engine : IDisposable
         return sb.ToString();
     }
 
+    // Vendor-neutral: any adapter that is up, has IPv4 and either routes traffic or has its own DNS servers
+    // (physical NICs, Norton/Proton/Mullvad/OpenVPN/WireGuard adapters, ...). Idle virtual switches are skipped.
     static IEnumerable<NetworkInterface> ActiveAdapters() =>
         NetworkInterface.GetAllNetworkInterfaces().Where(n =>
-            n.OperationalStatus == OperationalStatus.Up &&
-            n.NetworkInterfaceType is not NetworkInterfaceType.Loopback and not NetworkInterfaceType.Tunnel &&
-            n.GetIPProperties().GatewayAddresses.Count > 0);
+        {
+            if (n.OperationalStatus != OperationalStatus.Up || n.NetworkInterfaceType == NetworkInterfaceType.Loopback) return false;
+            var props = n.GetIPProperties();
+            bool hasIpv4 = props.UnicastAddresses.Any(u =>
+                u.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                !u.Address.ToString().StartsWith("169.254."));
+            if (!hasIpv4) return false;
+            bool hasDns = props.DnsAddresses.Any(d =>
+                d.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !IPAddress.IsLoopback(d));
+            return props.GatewayAddresses.Count > 0 || hasDns;
+        });
+
+    // Anything that isn't a plain Ethernet/Wi-Fi NIC (tunnel, PPP, proxy-virtual) or is named like a VPN adapter.
+    static bool IsVpnAdapter(NetworkInterface n) =>
+        n.NetworkInterfaceType is not (NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211
+            or NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.Loopback) ||
+        System.Text.RegularExpressions.Regex.IsMatch(n.Description + " " + n.Name,
+            "VPN|WireGuard|Wintun|TAP-|OpenVPN|Tailscale|ZeroTier|Proton|Mullvad",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>Name of the active VPN adapter, if any.</summary>
+    public static string? ActiveVpnName() =>
+        NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n =>
+            n.OperationalStatus == OperationalStatus.Up && IsVpnAdapter(n) &&
+            n.GetIPProperties().UnicastAddresses.Any(u =>
+                u.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                !u.Address.ToString().StartsWith("169.254.")))?.Name;
+
+    const string LockRule = "CipherDNS DNS lock";
+    const string PolicyComment = "CipherDNS";
+
+    // Locks DNS to this PC regardless of what any VPN pushes onto its adapter:
+    // 1) a catch-all name-resolution policy makes Windows send every lookup to the engine only;
+    // 2) a firewall rule blocks plain DNS to other servers (best effort: third-party firewalls can disable Windows' rules).
+    void AddDnsLock()
+    {
+        RunPs($"Get-DnsClientNrptRule | Where-Object Comment -eq '{PolicyComment}' | Remove-DnsClientNrptRule -Force; " +
+              $"Add-DnsClientNrptRule -Namespace '.' -NameServers '127.0.0.1' -Comment '{PolicyComment}'");
+        Log?.Invoke("All Windows lookups are forced to CipherDNS (name-resolution policy), whatever a VPN sets.");
+
+        const string remote = "'0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'";
+        var status = RunPs($"Remove-NetFirewallRule -DisplayName '{LockRule}' -ErrorAction SilentlyContinue; " +
+              $"foreach ($p in 'UDP','TCP') {{ New-NetFirewallRule -DisplayName '{LockRule}' -Direction Outbound -Action Block " +
+              $"-Protocol $p -RemotePort 53 -RemoteAddress {remote} -Profile Any | Out-Null }}; " +
+              $"(Get-NetFirewallRule -DisplayName '{LockRule}' -PolicyStore ActiveStore | Select-Object -First 1).PrimaryStatus");
+        Log?.Invoke(status.Trim() == "OK"
+            ? "Plain DNS to other servers is blocked by the firewall."
+            : "Firewall rules aren't enforced on this PC (another firewall is active); relying on the DNS policy.");
+    }
+
+    static void RemoveDnsLock()
+    {
+        RunPs($"Get-DnsClientNrptRule | Where-Object Comment -eq '{PolicyComment}' | Remove-DnsClientNrptRule -Force; " +
+              $"Remove-NetFirewallRule -DisplayName '{LockRule}' -ErrorAction SilentlyContinue");
+    }
+
+    // Points every active adapter (including VPN adapters that appear later) at the engine, and re-applies it if something changes it back.
+    void EnforceDns()
+    {
+        bool changed = false;
+        foreach (var a in ActiveAdapters())
+        {
+            var dns = a.GetIPProperties().DnsAddresses
+                .Where(d => d.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).ToArray();
+            if (dns.Length > 0 && dns.All(IPAddress.IsLoopback)) continue;
+
+            var known = File.Exists(BackupPath) &&
+                File.ReadAllLines(BackupPath).Any(l => l.StartsWith(a.Name + "\t", StringComparison.Ordinal));
+            if (!known)
+            {
+                // Remember the adapter's DNS: "dhcp" or a static list, so Stop can restore it.
+                var original = dns.Where(d => !IPAddress.IsLoopback(d)).ToArray();
+                var dhcp = original.Length == 0 || IsDhcpDns(a.Name);
+                Directory.CreateDirectory(tempDir);
+                File.AppendAllLines(BackupPath,
+                    [$"{a.Name}\t{(dhcp ? "dhcp" : string.Join(",", original.Select(d => d.ToString())))}"]);
+            }
+            RunPs($"Set-DnsClientServerAddress -InterfaceAlias '{a.Name}' -ServerAddresses ('127.0.0.1','::1')");
+            Log?.Invoke($"DNS for '{a.Name}' set to CipherDNS.");
+            changed = true;
+        }
+        if (changed) RunPs("Clear-DnsClientCache");
+    }
 
     void PointWindowsDnsHere()
     {
-        if (!File.Exists(BackupPath))
+        EnforceDns();
+        if (lockDns) AddDnsLock();
+    }
+
+    void Watchdog()
+    {
+        lock (gate)
         {
-            // Remember each adapter's DNS: "dhcp" or a static list, so Stop can restore it.
-            var lines = ActiveAdapters().Select(a =>
-            {
-                var dns = a.GetIPProperties().DnsAddresses
-                    .Where(d => d.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
-                var dhcp = IsDhcpDns(a.Name);
-                return $"{a.Name}\t{(dhcp ? "dhcp" : string.Join(",", dns))}";
-            });
-            File.WriteAllLines(BackupPath, lines);
+            if (!ready || process is not { HasExited: false }) return;
+            try { EnforceDns(); } catch { }
         }
-        foreach (var adapter in ActiveAdapters())
-        {
-            RunPs($"Set-DnsClientServerAddress -InterfaceAlias '{adapter.Name}' -ServerAddresses ('127.0.0.1','::1')");
-            Log?.Invoke($"DNS for '{adapter.Name}' set to CipherDNS.");
-        }
-        RunPs("Clear-DnsClientCache");
+    }
+
+    /// <summary>Removes an orphaned engine and temp files left by a crashed session.</summary>
+    public void CleanupStale()
+    {
+        KillOrphanEngines();
+        DeleteTempData();
     }
 
     public void RestoreWindowsDns()
     {
+        RemoveDnsLock();
         if (!File.Exists(BackupPath)) return;
         foreach (var line in File.ReadAllLines(BackupPath))
         {
             var parts = line.Split('\t');
             if (parts.Length != 2) continue;
-            var cmd = parts[1] is "dhcp" or ""
+            var servers = parts[1].Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Where(s => IPAddress.TryParse(s, out var ip) && !IPAddress.IsLoopback(ip)).ToArray();
+            var cmd = parts[1] == "dhcp" || servers.Length == 0
                 ? $"Set-DnsClientServerAddress -InterfaceAlias '{parts[0]}' -ResetServerAddresses"
-                : $"Set-DnsClientServerAddress -InterfaceAlias '{parts[0]}' -ServerAddresses ({string.Join(",", parts[1].Split(',').Select(s => $"'{s}'"))})";
+                : $"Set-DnsClientServerAddress -InterfaceAlias '{parts[0]}' -ServerAddresses ({string.Join(",", servers.Select(s => $"'{s}'"))})";
             RunPs(cmd);
             Log?.Invoke($"DNS for '{parts[0]}' restored.");
         }
@@ -163,7 +419,9 @@ public sealed class Engine : IDisposable
         if (guid == null) return true;
         using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
             $@"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{guid}");
-        return string.IsNullOrWhiteSpace(key?.GetValue("NameServer") as string);
+        var servers = (key?.GetValue("NameServer") as string ?? "")
+            .Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        return servers.All(s => IPAddress.TryParse(s, out var ip) && IPAddress.IsLoopback(ip));
     }
 
     static string RunPs(string command)
@@ -192,5 +450,9 @@ public sealed class Engine : IDisposable
         catch (Exception e) { return "Lookup failed: " + e.Message; }
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+        Stop();
+    }
 }
