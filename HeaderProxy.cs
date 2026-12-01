@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -7,16 +9,15 @@ using Microsoft.Win32;
 namespace CipherDNS;
 
 /// <summary>
-/// Local HTTP proxy that scrubs identifying request headers from plain-HTTP traffic (User-Agent, Accept-Language,
-/// Client Hints, cross-site Referer, Via / X-Forwarded-For ...). Only the "http" scheme is routed through it;
-/// HTTPS is end-to-end encrypted, never touched and never decrypted (no certificates are installed).
+/// Local HTTP proxy that scrubs identifying request headers (User-Agent, Accept-Language, Client Hints, cross-site
+/// Referer, Via / X-Forwarded-For ...) and replaces the browser identity with a random one per session.
+/// Plain HTTP is always scrubbed. HTTPS is scrubbed only when the user opts in to the session-only local certificate
+/// (see <see cref="MitmCa"/>); otherwise it is tunnelled untouched. Banks, password managers, update services and
+/// anything that rejects the local certificate are never decrypted.
 /// The previous per-user proxy settings are kept in %TEMP% and restored on disconnect, or on next launch after a crash.
 /// </summary>
 static class HeaderProxy
 {
-    // Matches the Linux/Firefox TTL=64 identity set by TcpStack, and is shared by every CipherDNS user.
-    const string UserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
-    const string AcceptLanguage = "en-US,en;q=0.5";
     const string SettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
     const string Bypass = "<local>;localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;" +
                           "172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*";
@@ -29,19 +30,36 @@ static class HeaderProxy
         "Device-Memory", "Viewport-Width", "Width", "DPR", "Downlink", "ECT", "RTT", "Keep-Alive", "Host",
     };
 
+    // Never decrypted: sign-in, money, health, password managers, OS / security-software services.
+    static readonly string[] NeverDecryptSuffixes =
+    [
+        "gov", "mil", "paypal.com", "venmo.com", "chase.com", "wellsfargo.com", "bankofamerica.com", "citi.com",
+        "capitalone.com", "americanexpress.com", "discover.com", "fidelity.com", "schwab.com", "vanguard.com",
+        "coinbase.com", "binance.com", "kraken.com", "robinhood.com", "1password.com", "bitwarden.com", "lastpass.com",
+        "dashlane.com", "keepersecurity.com", "proton.me", "protonmail.com", "mychart.org", "windowsupdate.com",
+        "update.microsoft.com", "delivery.mp.microsoft.com", "login.live.com", "login.microsoftonline.com",
+        "accounts.google.com", "appleid.apple.com", "norton.com", "gendigital.com", "nortonlifelock.com",
+    ];
+    static readonly string[] NeverDecryptKeywords = ["bank", "health", "medical", "patient", "mychart"];
+
     static readonly object gate = new();
+    static readonly ConcurrentDictionary<string, byte> pinned = new(StringComparer.OrdinalIgnoreCase);
     static TcpListener? listener;
     static CancellationTokenSource? cts;
+    static MitmCa.Authority? authority;
+    static Action<string>? log;
     static string ourServer = "";
 
     public static bool IsRunning => listener != null;
 
-    public static void Start(Action<string>? log)
+    public static void Start(Action<string>? logger, bool decryptHttps = false)
     {
         lock (gate)
         {
             if (listener != null) { EnsureApplied(); return; }
+            log = logger;
             Restore(null); // leftovers from a crashed session
+            MitmCa.Authority? ca = null;
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(SettingsKey);
@@ -53,36 +71,62 @@ static class HeaderProxy
                     return;
                 }
 
-                var l = new TcpListener(IPAddress.Loopback, 0);
-                l.Start();
-                var port = ((IPEndPoint)l.LocalEndpoint).Port;
-                ourServer = $"http=127.0.0.1:{port}";
-                listener = l;
-                cts = new CancellationTokenSource();
-                var token = cts.Token;
-                _ = Task.Run(() => AcceptLoop(l, token));
-                WriteBackup();
+                if (decryptHttps)
+                {
+                    try
+                    {
+                        ca = new MitmCa.Authority();
+                        MitmCa.Install(ca);
+                    }
+                    catch (Exception ex)
+                    {
+                        ca?.Dispose();
+                        ca = null;
+                        TryRemoveCa();
+                        log?.Invoke("HTTPS decryption not enabled, the local certificate was not trusted (" + ex.Message.Trim() + ").");
+                    }
+                }
+
+                var port = Listen(ca);
+                ourServer = ca != null ? $"http=127.0.0.1:{port};https=127.0.0.1:{port}" : $"http=127.0.0.1:{port}";
+                WriteBackup(ca);
                 ApplySettings();
-                log?.Invoke($"HTTP headers scrubbed for plain-HTTP traffic via 127.0.0.1:{port} (HTTPS is untouched).");
+                var id = Identities.Randomize();
+                log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}, identity this session: {id.Name} "
+                    + (ca != null ? "(HTTP and HTTPS)." : "(plain HTTP only; HTTPS untouched)."));
             }
             catch (Exception ex)
             {
                 log?.Invoke("HTTP header scrubbing failed to start: " + ex.Message);
                 StopListener();
+                TryRemoveCa();
                 Restore(null);
             }
         }
     }
 
-    public static void Stop(Action<string>? log = null)
+    public static void Stop(Action<string>? logger = null)
     {
         lock (gate)
         {
             var was = listener != null || File.Exists(BackupPath);
             StopListener();
             Restore(null);
-            if (was) log?.Invoke("System proxy settings restored.");
+            if (was) logger?.Invoke("System proxy settings restored" + (authority == null ? "." : "."));
         }
+    }
+
+    /// <summary>Starts the listener only (no system settings). Also used by tests.</summary>
+    internal static int Listen(MitmCa.Authority? ca)
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        listener = l;
+        authority = ca;
+        cts = new CancellationTokenSource();
+        var token = cts.Token;
+        _ = Task.Run(() => AcceptLoop(l, token));
+        return ((IPEndPoint)l.LocalEndpoint).Port;
     }
 
     /// <summary>Re-applies our proxy setting if something (a VPN client, a tool) changed it.</summary>
@@ -101,18 +145,27 @@ static class HeaderProxy
         }
     }
 
-    static void StopListener()
+    internal static void StopListener()
     {
         try { cts?.Cancel(); } catch { }
         try { listener?.Stop(); } catch { }
         listener = null;
         cts = null;
+        authority?.Dispose();
+        authority = null;
+        pinned.Clear();
     }
 
-    static void WriteBackup()
+    static void TryRemoveCa()
+    {
+        try { MitmCa.RemoveAll(); } catch { }
+    }
+
+    static void WriteBackup(MitmCa.Authority? ca)
     {
         using var key = Registry.CurrentUser.OpenSubKey(SettingsKey);
         var lines = new List<string> { "ours=" + ourServer };
+        if (ca != null) lines.Add("ca=" + ca.LeafKeyName);
         if (key?.GetValue("ProxyEnable") is int en) lines.Add("enable=" + en);
         if (key?.GetValue("ProxyServer") is string sv) lines.Add("server=" + sv);
         if (key?.GetValue("ProxyOverride") is string ov) lines.Add("override=" + ov);
@@ -129,13 +182,18 @@ static class HeaderProxy
         NotifyChanged();
     }
 
-    static void Restore(Action<string>? log)
+    static void Restore(Action<string>? logger)
     {
         if (!File.Exists(BackupPath)) return;
         try
         {
             var b = File.ReadAllLines(BackupPath).Select(l => l.Split('=', 2)).Where(p => p.Length == 2)
                 .ToDictionary(p => p[0], p => p[1]);
+            if (b.TryGetValue("ca", out var leafKeyName))
+            {
+                TryRemoveCa();
+                MitmCa.DeleteKey(leafKeyName);
+            }
             using var key = Registry.CurrentUser.CreateSubKey(SettingsKey);
             // Don't clobber a proxy the user configured after us.
             if (key.GetValue("ProxyServer") as string == b.GetValueOrDefault("ours"))
@@ -149,7 +207,7 @@ static class HeaderProxy
             }
             File.Delete(BackupPath);
         }
-        catch (Exception ex) { log?.Invoke("Could not restore proxy settings: " + ex.Message); }
+        catch (Exception ex) { logger?.Invoke("Could not restore proxy settings: " + ex.Message); }
     }
 
     [DllImport("wininet.dll", SetLastError = true)]
@@ -159,6 +217,17 @@ static class HeaderProxy
     {
         InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0); // INTERNET_OPTION_SETTINGS_CHANGED
         InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0); // INTERNET_OPTION_REFRESH
+    }
+
+    static bool NeverDecrypt(string host)
+    {
+        if (pinned.ContainsKey(host) || IPAddress.TryParse(host, out _)) return true;
+        var h = host.ToLowerInvariant().TrimEnd('.');
+        foreach (var s in NeverDecryptSuffixes)
+            if (h == s || h.EndsWith("." + s, StringComparison.Ordinal)) return true;
+        foreach (var k in NeverDecryptKeywords)
+            if (h.Contains(k, StringComparison.Ordinal)) return true;
+        return false;
     }
 
     static async Task AcceptLoop(TcpListener l, CancellationToken ct)
@@ -172,6 +241,47 @@ static class HeaderProxy
         }
     }
 
+    readonly record struct Head(byte[] Buf, int Total, int End);
+
+    /// <summary>Reads up to and including the blank line ending the header block. Null on EOF.</summary>
+    static async Task<Head?> ReadHead(Stream s, CancellationToken ct)
+    {
+        var buf = new byte[65536];
+        var total = 0;
+        var end = -1;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        while (end < 0 && total < buf.Length)
+        {
+            var n = await s.ReadAsync(buf.AsMemory(total), timeout.Token);
+            if (n == 0) return null;
+            total += n;
+            end = buf.AsSpan(0, total).IndexOf("\r\n\r\n"u8);
+        }
+        return new Head(buf, total, end);
+    }
+
+    static async Task<TcpClient?> ConnectUpstream(string host, int port, CancellationToken ct)
+    {
+        TcpClient? up = null;
+        try
+        {
+            var addrs = await Dns.GetHostAddressesAsync(host, ct);
+            // Refuse loopback targets so the proxy can never be pointed back at itself.
+            if (addrs.Length == 0 || addrs.Any(IPAddress.IsLoopback)) return null;
+            up = new TcpClient();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            await up.ConnectAsync(addrs, port, timeout.Token);
+            return up;
+        }
+        catch
+        {
+            up?.Dispose();
+            return null;
+        }
+    }
+
     static async Task Handle(TcpClient client, CancellationToken ct)
     {
         using var _c = client;
@@ -179,34 +289,21 @@ static class HeaderProxy
         try
         {
             var cs = client.GetStream();
-            var buf = new byte[65536];
-            var total = 0;
-            var end = -1;
-            using (var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
-            {
-                headerTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-                while (end < 0 && total < buf.Length)
-                {
-                    var n = await cs.ReadAsync(buf.AsMemory(total), headerTimeout.Token);
-                    if (n == 0) return;
-                    total += n;
-                    end = buf.AsSpan(0, total).IndexOf("\r\n\r\n"u8);
-                }
-            }
-            if (end < 0) { await Reply(cs, 431, "Request Header Fields Too Large"); return; }
+            if (await ReadHead(cs, ct) is not { } head) return;
+            if (head.End < 0) { await Reply(cs, 431, "Request Header Fields Too Large"); return; }
 
-            var lines = Encoding.Latin1.GetString(buf, 0, end).Split("\r\n");
+            var lines = Encoding.Latin1.GetString(head.Buf, 0, head.End).Split("\r\n");
             var first = lines[0].Split(' ');
             if (first.Length != 3) { await Reply(cs, 400, "Bad Request"); return; }
             var method = first[0];
             var isConnect = method.Equals("CONNECT", StringComparison.OrdinalIgnoreCase);
 
-            string host; int port; string path = "/";
+            string host; int port; var path = "/";
             if (isConnect)
             {
-                var hp = first[1].Split(':');
-                host = hp[0];
-                if (hp.Length != 2 || !int.TryParse(hp[1], out port)) { await Reply(cs, 400, "Bad Request"); return; }
+                var sep = first[1].LastIndexOf(':');
+                host = sep > 0 ? first[1][..sep].Trim('[', ']') : "";
+                if (sep <= 0 || !int.TryParse(first[1][(sep + 1)..], out port)) { await Reply(cs, 400, "Bad Request"); return; }
             }
             else
             {
@@ -217,45 +314,95 @@ static class HeaderProxy
                 path = uri.PathAndQuery;
             }
 
-            var addrs = await Dns.GetHostAddressesAsync(host, ct);
-            // Refuse loopback targets so the proxy can never be pointed back at itself.
-            if (addrs.Length == 0 || addrs.Any(IPAddress.IsLoopback)) { await Reply(cs, 403, "Forbidden"); return; }
-            upstream = new TcpClient();
-            using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            if (isConnect && authority is { } ca && !NeverDecrypt(host))
             {
-                connectTimeout.CancelAfter(TimeSpan.FromSeconds(15));
-                try { await upstream.ConnectAsync(addrs, port, connectTimeout.Token); }
-                catch { await Reply(cs, 502, "Bad Gateway"); return; }
+                await Mitm(cs, host, port, ca, ct);
+                return;
             }
+
+            upstream = await ConnectUpstream(host, port, ct);
+            if (upstream == null) { await Reply(cs, 502, "Bad Gateway"); return; }
             var us = upstream.GetStream();
+            var extra = head.Total - head.End - 4;
 
             if (isConnect)
-            {
                 await cs.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
-                if (total > end + 4) await us.WriteAsync(buf.AsMemory(end + 4, total - end - 4), ct);
-            }
             else
-            {
-                var head = Scrub(method, path, first[2], lines.Skip(1), host, port);
-                await us.WriteAsync(head, ct);
-                if (total > end + 4) await us.WriteAsync(buf.AsMemory(end + 4, total - end - 4), ct);
-            }
+                await us.WriteAsync(Scrub(method, path, first[2], lines.Skip(1), host, port, 80), ct);
+            if (extra > 0) await us.WriteAsync(head.Buf.AsMemory(head.End + 4, extra), ct);
 
-            // Request body (if any) flows up, response flows down; the response side ending finishes the exchange.
-            var up = cs.CopyToAsync(us, ct).ContinueWith(_ =>
-            {
-                try { upstream.Client.Shutdown(SocketShutdown.Send); } catch { }
-            }, CancellationToken.None);
-            await us.CopyToAsync(cs, ct);
+            await Pipe(cs, us, upstream.Client, ct);
         }
         catch { }
         finally { upstream?.Dispose(); }
     }
 
-    static byte[] Scrub(string method, string path, string version, IEnumerable<string> headerLines, string host, int port)
+    /// <summary>HTTPS: answer the CONNECT, terminate TLS with a session certificate, scrub, re-encrypt to the real site.</summary>
+    static async Task Mitm(NetworkStream raw, string host, int port, MitmCa.Authority ca, CancellationToken ct)
     {
+        await raw.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
+        using var tls = new SslStream(raw, false);
+        try
+        {
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = ca.Leaf(host),
+                ApplicationProtocols = [SslApplicationProtocol.Http11],
+                ClientCertificateRequired = false,
+            }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The client refused our certificate (pinning, own trust store): stop decrypting this host for the session.
+            if (pinned.TryAdd(host, 0))
+                log?.Invoke($"'{host}' did not accept the local certificate; it will not be decrypted again this session.");
+            return;
+        }
+
+        if (await ReadHead(tls, ct) is not { End: >= 0 } head) return;
+        var lines = Encoding.Latin1.GetString(head.Buf, 0, head.End).Split("\r\n");
+        var first = lines[0].Split(' ');
+        if (first.Length != 3) { await Reply(tls, 400, "Bad Request"); return; }
+
+        using var up = await ConnectUpstream(host, port, ct);
+        if (up == null) { await Reply(tls, 502, "Bad Gateway"); return; }
+        using var us = new SslStream(up.GetStream(), false);
+        try
+        {
+            await us.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = host,
+                ApplicationProtocols = [SslApplicationProtocol.Http11],
+            }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Never accept a bad real-site certificate on the user's behalf.
+            await Reply(tls, 502, "Bad Gateway (the site's certificate was rejected)");
+            return;
+        }
+
+        await us.WriteAsync(Scrub(first[0], first[1], first[2], lines.Skip(1), host, port, 443), ct);
+        var extra = head.Total - head.End - 4;
+        if (extra > 0) await us.WriteAsync(head.Buf.AsMemory(head.End + 4, extra), ct);
+        await Pipe(tls, us, null, ct);
+    }
+
+    /// <summary>Request body flows up, response flows down; the response side ending finishes the exchange.</summary>
+    static async Task Pipe(Stream client, Stream upstream, Socket? upstreamSocket, CancellationToken ct)
+    {
+        _ = client.CopyToAsync(upstream, ct).ContinueWith(t =>
+        {
+            _ = t.Exception;
+            try { upstreamSocket?.Shutdown(SocketShutdown.Send); } catch { }
+        }, CancellationToken.None);
+        await upstream.CopyToAsync(client, ct);
+    }
+
+    static byte[] Scrub(string method, string path, string version, IEnumerable<string> headerLines, string host, int port, int defaultPort)
+    {
+        var id = Identities.Current;
         var upgrade = false;
-        var targetHost = host;
         var kept = new List<string>();
         string? referer = null;
         foreach (var line in headerLines)
@@ -266,8 +413,8 @@ static class HeaderProxy
             var value = line[(colon + 1)..].Trim();
             if (name.Equals("Upgrade", StringComparison.OrdinalIgnoreCase)) upgrade = true;
             if (name.Equals("Referer", StringComparison.OrdinalIgnoreCase)) { referer = value; continue; }
-            if (name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) { kept.Add("User-Agent: " + UserAgent); continue; }
-            if (name.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)) { kept.Add("Accept-Language: " + AcceptLanguage); continue; }
+            if (name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) { kept.Add("User-Agent: " + id.UserAgent); continue; }
+            if (name.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)) { kept.Add("Accept-Language: " + id.AcceptLanguage); continue; }
             if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase)) continue;
             if (Drop.Contains(name) || name.StartsWith("Sec-CH-", StringComparison.OrdinalIgnoreCase)
                 || name.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase)) continue;
@@ -276,21 +423,20 @@ static class HeaderProxy
 
         // A Referer is kept only for same-site requests, so cross-site visits don't reveal where you came from.
         if (referer != null && Uri.TryCreate(referer, UriKind.Absolute, out var r)
-            && r.Host.Equals(targetHost, StringComparison.OrdinalIgnoreCase))
+            && r.Host.Equals(host, StringComparison.OrdinalIgnoreCase))
             kept.Add("Referer: " + referer);
 
         var sb = new StringBuilder();
         sb.Append(method).Append(' ').Append(path).Append(' ').Append(version).Append("\r\n");
-        sb.Append("Host: ").Append(host.Contains(':') ? $"[{host}]" : host).Append(port == 80 ? "" : ":" + port).Append("\r\n");
+        sb.Append("Host: ").Append(host.Contains(':') ? $"[{host}]" : host).Append(port == defaultPort ? "" : ":" + port).Append("\r\n");
         foreach (var k in kept) sb.Append(k).Append("\r\n");
         // One request per connection keeps every request passing through the scrubber.
-        if (!upgrade) sb.Append("Connection: close\r\n");
-        else sb.Append("Connection: Upgrade\r\n");
+        sb.Append(upgrade ? "Connection: Upgrade\r\n" : "Connection: close\r\n");
         sb.Append("\r\n");
         return Encoding.Latin1.GetBytes(sb.ToString());
     }
 
-    static async Task Reply(NetworkStream s, int code, string text)
+    static async Task Reply(Stream s, int code, string text)
     {
         var b = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         try { await s.WriteAsync(b); } catch { }

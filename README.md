@@ -36,15 +36,30 @@ Edit `Providers.cs` to add more; names come from the official
   packet-rewriting driver), so this makes the fingerprint generic/inconsistent rather than a perfect impersonation,
   and a site comparing it with your browser's User-Agent could notice the mismatch.
 - **HTTP header scrubbing** (on by default, checkbox): a small local proxy on `127.0.0.1` (random port) is set as the
-  per-user Windows proxy for the `http` scheme only. For plain-HTTP requests it replaces `User-Agent`
-  (a common Linux/Firefox string, consistent with the TTL mask) and `Accept-Language`, and removes Client Hints
-  (`Sec-CH-*`, `Device-Memory`, ...), `Via`, `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `From` and any cross-site
-  `Referer`. LAN and loopback addresses bypass it. Your previous proxy settings are saved in `%TEMP%` and restored on
-  disconnect/quit, or on the next launch after a crash; if another proxy or PAC script is already configured, scrubbing
-  is skipped rather than overriding it.
-  Limits: **HTTPS is end-to-end encrypted, so its headers cannot be changed from outside and CipherDNS deliberately
-  doesn't decrypt it** (that would need a root certificate and break pinned apps). For HTTPS header/browser
-  fingerprinting use a browser built for it (Firefox `privacy.resistFingerprinting`, Brave, Tor Browser).
+  per-user Windows proxy. For plain-HTTP requests it replaces `User-Agent` and `Accept-Language` with a random
+  one of **25 built-in desktop identities** (Safari / Chrome / Edge / Firefox / Opera on macOS, Linux and ChromeOS;
+  never your real Windows, never mobile, English variants only so sites keep working). The identity is picked once
+  per connection session and kept for the whole session, because changing it per request breaks logins.
+  It also removes Client Hints (`Sec-CH-*`, `Device-Memory`, ...), `Via`, `Forwarded`, `X-Forwarded-For`,
+  `X-Real-IP`, `From` and any cross-site `Referer`. LAN and loopback addresses bypass it. Your previous proxy
+  settings are saved in `%TEMP%` and restored on disconnect/quit, or on the next launch after a crash; if another
+  proxy or PAC script is already configured, scrubbing is skipped rather than overriding it.
+- **HTTPS scrubbing** (off by default, checkbox "Also scrub HTTPS"): HTTPS headers are encrypted end to end, so
+  scrubbing them means decrypting locally. When you opt in, CipherDNS makes a **session-only local certificate
+  authority**: its private key lives only in memory, its public certificate is trusted for your user account only
+  (Windows asks you to confirm each time), and it is removed on disconnect or on the next launch after a crash.
+  Windows' TLS stack can't use memory-only keys, so the per-site certificates use a temporary named key in your user key
+  store, deleted on disconnect or crash recovery. Nothing is sent anywhere; the proxy re-encrypts to the real site and
+  **rejects** bad real-site certificates instead of accepting them. These are never decrypted: banks, brokerages,
+  crypto exchanges, password managers, `.gov`/`.mil`, health sites, Microsoft/Google/Apple sign-in, Windows Update,
+  Norton/Gen services and IP-address hosts, and any site whose client rejects the local certificate (certificate
+  pinning) is added to that list for the session. Limits: while it is on, a program that can read CipherDNS's memory
+  could impersonate sites to you; each request uses its own connection (HTTP/1.1), so pages load a bit slower; Chrome,
+  Edge and Brave use the Windows certificate store, but Firefox keeps its own (enable
+  `security.enterprise_roots.enabled` in `about:config`; not verified here); Windows may block or warn about the root
+  certificate if security software objects.
+  Header scrubbing does not change what JavaScript can read (canvas, fonts, screen, GPU); for that use a browser built
+  for it (Firefox `privacy.resistFingerprinting`, Brave, Tor Browser).
   Only apps that honour the Windows proxy setting (browsers, most desktop apps) are affected.
 - Nothing is stored in AppData and the last-used service is not remembered. The `--tray` logon start
   always connects to Automatic (retrying a few times if the network isn't up yet).

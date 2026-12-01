@@ -17,6 +17,7 @@ public sealed class Engine : IDisposable
     bool lockDns;
     bool maskTcp;
     bool scrubHttp;
+    bool decryptHttps;
     System.Threading.Timer? watchdog;
 
     public event Action<string>? Log;
@@ -97,12 +98,13 @@ public sealed class Engine : IDisposable
         catch { }
     }
 
-    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true, bool scrubHttp = true)
+    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true, bool scrubHttp = true, bool decryptHttps = false)
     {
         Stop(restoreDns: false);
         this.lockDns = lockDns;
         this.maskTcp = maskTcp;
         this.scrubHttp = scrubHttp;
+        this.decryptHttps = decryptHttps;
         KillOrphanEngines();
         Preflight();
         ResetRunDir();
@@ -380,7 +382,7 @@ public sealed class Engine : IDisposable
         EnforceDns();
         if (lockDns) AddDnsLock();
         if (maskTcp) TcpStack.Apply(Log);
-        if (scrubHttp) HeaderProxy.Start(Log);
+        if (scrubHttp) HeaderProxy.Start(Log, decryptHttps);
     }
 
     void Watchdog()
