@@ -31,12 +31,13 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+WizardSizePercent=125,110
 CloseApplications=no
 
 [Tasks]
-Name: "rootca"; Description: "Create and trust a private local root certificate for HTTPS header scrubbing (generated on this PC, never leaves it, removed on uninstall)"
+Name: "rootca"; Description: "Install a local root certificate (HTTPS scrubbing)"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
-Name: "startup"; Description: "Start CipherDNS when I sign in to Windows and connect automatically"; Flags: unchecked
+Name: "startup"; Description: "Start with Windows and connect automatically"; Flags: unchecked
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -56,6 +57,32 @@ Filename: "{app}\{#AppExe}"; Parameters: "--enable-startup"; Flags: runhidden; T
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName}"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [Code]
+// Task checkboxes can't wrap, so their labels stay short and the details sit in a wrapping note under the list.
+var
+  TaskNote: TNewStaticText;
+
+procedure InitializeWizard;
+var
+  NoteHeight: Integer;
+begin
+  NoteHeight := ScaleY(64);
+  WizardForm.TasksList.Height := WizardForm.TasksList.Height - NoteHeight - ScaleY(8);
+  TaskNote := TNewStaticText.Create(WizardForm);
+  TaskNote.Parent := WizardForm.TasksList.Parent;
+  TaskNote.AutoSize := False;
+  TaskNote.WordWrap := True;
+  TaskNote.SetBounds(WizardForm.TasksList.Left, WizardForm.TasksList.Top + WizardForm.TasksList.Height + ScaleY(8),
+    WizardForm.TasksList.Width, NoteHeight);
+  TaskNote.Caption := 'Local root certificate: created on this PC (never shipped or sent anywhere) so CipherDNS can scrub HTTPS headers. ' +
+    'The uninstaller removes it. Firefox is set to trust it as well.';
+  TaskNote.Visible := False;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  TaskNote.Visible := CurPageID = wpSelectTasks;
+end;
+
 function NoFirefoxCertPolicy: Boolean;
 begin
   Result := not RegValueExists(HKLM, 'SOFTWARE\Policies\Mozilla\Firefox\Certificates', 'ImportEnterpriseRoots');
