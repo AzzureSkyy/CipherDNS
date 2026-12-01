@@ -75,6 +75,7 @@ public sealed class MainForm : Form
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 12) };
         buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, lockDns, runAtStartup]);
                 runAtStartup.Checked = Startup.IsEnabled();
+                _ = Task.Run(Startup.UpgradeIfNeeded);
                 runAtStartup.CheckedChanged += (_, _) =>
                 {
                     if (Startup.Set(runAtStartup.Checked))

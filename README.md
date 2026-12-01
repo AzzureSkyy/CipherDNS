@@ -46,3 +46,6 @@ If you use an outbound-blocking firewall, allow `engine\dnscrypt-proxy.exe` for 
 
 
 note:set to auto start in task scheduler under 2008 and xp or something, program stopped auto starting and wouldn't run so changed the task scheduler to win 10 compatibility mode, and used the included dns proxy core service uninstaller and reinstaller, reinstalled, started working again.
+
+The startup task is now registered with Windows 8/10 compatibility, no battery restriction and no time limit
+(schtasks.exe's legacy defaults caused the auto-start failures), and older tasks are upgraded automatically.
