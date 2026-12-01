@@ -6,53 +6,87 @@ namespace CipherDNS;
 
 /// <summary>
 /// Session-only local certificate authority used to decrypt HTTPS for header scrubbing.
-/// The CA private key exists only in memory (it is never written to disk), the CA lives for one connection session,
-/// and its public certificate is trusted in the per-user store only and removed on disconnect or on the next launch
-/// after a crash. A leftover public certificate without its key is harmless.
-/// Windows' TLS stack cannot use memory-only keys, so the short-lived key behind the per-site certificates is a
-/// temporary named key in the user's key store; it is deleted on disconnect and on crash recovery.
+/// The CA private key exists only in memory and is non-exportable (it can sign, but its bytes can't be read out through
+/// the crypto API or end up in a file), the CA lives for a few hours, and its public certificate is trusted in the
+/// per-user store only and removed on disconnect or on the next launch after a crash. A leftover public certificate
+/// without its key is harmless. Per-site certificates are short-lived and re-issued hourly.
+/// Windows' TLS stack cannot use memory-only keys, so the key behind the per-site certificates is a temporary,
+/// non-exportable named key in the user's key store; it is deleted on disconnect and on crash recovery.
 /// </summary>
 static class MitmCa
 {
     public const string NamePrefix = "CipherDNS Session CA";
     const string KeyPrefix = "CipherDNS-";
+    static readonly TimeSpan CaLifetime = TimeSpan.FromHours(12);
+    static readonly TimeSpan CaRenewMargin = TimeSpan.FromMinutes(15);
+    static readonly TimeSpan LeafLifetime = TimeSpan.FromHours(2);
+    static readonly TimeSpan LeafReissueAfter = TimeSpan.FromHours(1);
 
     public sealed class Authority : IDisposable
     {
         readonly X509Certificate2 root;
+        readonly ECDsa caKey;
+        readonly X509SignatureGenerator signer;
         readonly ECDsa leafKey;
-        readonly ConcurrentDictionary<string, X509Certificate2> cache = new(StringComparer.OrdinalIgnoreCase);
+        readonly ConcurrentDictionary<string, (X509Certificate2 Cert, DateTimeOffset Issued)> cache = new(StringComparer.OrdinalIgnoreCase);
 
         public byte[] RootPublic => root.RawData;
         public string LeafKeyName { get; } = KeyPrefix + Guid.NewGuid().ToString("N");
+        public DateTimeOffset RootNotAfter { get; }
+
+        /// <summary>False shortly before the CA certificate expires; the proxy then stops decrypting until you reconnect.</summary>
+        public bool Usable => DateTimeOffset.UtcNow < RootNotAfter - CaRenewMargin;
 
         public Authority()
         {
+            // Unnamed CNG key: lives only in this process's memory and can't be exported.
+            caKey = new ECDsaCng(CngKey.Create(CngAlgorithm.ECDsaP256, null, new CngKeyCreationParameters
+            {
+                KeyUsage = CngKeyUsages.Signing,
+                ExportPolicy = CngExportPolicies.None,
+            }));
+            signer = X509SignatureGenerator.CreateForECDsa(caKey);
             leafKey = new ECDsaCng(CngKey.Create(CngAlgorithm.ECDsaP256, LeafKeyName, new CngKeyCreationParameters
             {
                 Provider = CngProvider.MicrosoftSoftwareKeyStorageProvider,
                 KeyUsage = CngKeyUsages.Signing,
+                ExportPolicy = CngExportPolicies.None,
             }));
             try
             {
-                using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-                var req = new CertificateRequest($"CN={NamePrefix} {Convert.ToHexString(RandomNumberGenerator.GetBytes(4))}",
-                    key, HashAlgorithmName.SHA256);
+                var subject = new X500DistinguishedName($"CN={NamePrefix} {Convert.ToHexString(RandomNumberGenerator.GetBytes(4))}");
+                var req = new CertificateRequest(subject, signer.PublicKey, HashAlgorithmName.SHA256);
                 req.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
                 req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
-                req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(req.PublicKey, false));
+                req.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(signer.PublicKey, false));
                 var now = DateTimeOffset.UtcNow;
-                root = req.CreateSelfSigned(now.AddMinutes(-5), now.AddDays(2));
+                RootNotAfter = now + CaLifetime;
+                // Signing goes through the generator, so the CA key is never wrapped into a certificate object.
+                root = req.Create(subject, signer, now.AddMinutes(-5), RootNotAfter, RandomSerial());
             }
             catch
             {
-                leafKey.Dispose();
-                DeleteKey(LeafKeyName);
+                Dispose();
                 throw;
             }
         }
 
-        public X509Certificate2 Leaf(string host) => cache.GetOrAdd(host, Issue);
+        static byte[] RandomSerial()
+        {
+            var serial = RandomNumberGenerator.GetBytes(16);
+            serial[0] &= 0x7F;
+            serial[0] |= 0x01;
+            return serial;
+        }
+
+        public X509Certificate2 Leaf(string host)
+        {
+            if (cache.TryGetValue(host, out var e) && DateTimeOffset.UtcNow - e.Issued < LeafReissueAfter) return e.Cert;
+            // The replaced certificate is left to the finalizer: handshakes already in flight may still be using it.
+            var fresh = Issue(host);
+            cache[host] = (fresh, DateTimeOffset.UtcNow);
+            return fresh;
+        }
 
         X509Certificate2 Issue(string host)
         {
@@ -63,22 +97,22 @@ static class MitmCa
             var san = new SubjectAlternativeNameBuilder();
             san.AddDnsName(host);
             req.CertificateExtensions.Add(san.Build());
-            req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(root, true, false));
-            var serial = RandomNumberGenerator.GetBytes(16);
-            serial[0] &= 0x7F;
-            serial[0] |= 0x01;
+            req.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromSubjectKeyIdentifier(
+                root.Extensions.OfType<X509SubjectKeyIdentifierExtension>().First()));
             var now = DateTimeOffset.UtcNow;
-            using var cert = req.Create(root, now.AddMinutes(-5), now.AddDays(1), serial);
+            var notAfter = now + LeafLifetime < RootNotAfter ? now + LeafLifetime : RootNotAfter;
+            using var cert = req.Create(root.SubjectName, signer, now.AddMinutes(-5), notAfter, RandomSerial());
             return cert.CopyWithPrivateKey(leafKey);
         }
 
         public void Dispose()
         {
-            foreach (var c in cache.Values) c.Dispose();
+            foreach (var e in cache.Values) e.Cert.Dispose();
             cache.Clear();
             leafKey.Dispose();
             DeleteKey(LeafKeyName);
-            root.Dispose();
+            caKey.Dispose();
+            root?.Dispose();
         }
     }
 

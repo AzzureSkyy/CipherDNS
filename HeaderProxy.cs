@@ -47,6 +47,7 @@ static class HeaderProxy
     static TcpListener? listener;
     static CancellationTokenSource? cts;
     static MitmCa.Authority? authority;
+    static int expiredLogged;
     static Action<string>? log;
     static string ourServer = "";
 
@@ -73,6 +74,7 @@ static class HeaderProxy
 
                 if (decryptHttps)
                 {
+                    ProcessHardening.Apply(log);
                     try
                     {
                         ca = new MitmCa.Authority();
@@ -154,6 +156,7 @@ static class HeaderProxy
         authority?.Dispose();
         authority = null;
         pinned.Clear();
+        expiredLogged = 0;
     }
 
     static void TryRemoveCa()
@@ -316,8 +319,13 @@ static class HeaderProxy
 
             if (isConnect && authority is { } ca && !NeverDecrypt(host))
             {
-                await Mitm(cs, host, port, ca, ct);
-                return;
+                if (ca.Usable)
+                {
+                    await Mitm(cs, host, port, ca, ct);
+                    return;
+                }
+                if (Interlocked.Exchange(ref expiredLogged, 1) == 0)
+                    log?.Invoke("The session certificate is about to expire, so HTTPS is no longer decrypted. Reconnect to renew it.");
             }
 
             upstream = await ConnectUpstream(host, port, ct);

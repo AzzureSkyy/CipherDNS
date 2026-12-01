@@ -46,15 +46,21 @@ Edit `Providers.cs` to add more; names come from the official
   proxy or PAC script is already configured, scrubbing is skipped rather than overriding it.
 - **HTTPS scrubbing** (off by default, checkbox "Also scrub HTTPS"): HTTPS headers are encrypted end to end, so
   scrubbing them means decrypting locally. When you opt in, CipherDNS makes a **session-only local certificate
-  authority**: its private key lives only in memory, its public certificate is trusted for your user account only
-  (Windows asks you to confirm each time), and it is removed on disconnect or on the next launch after a crash.
-  Windows' TLS stack can't use memory-only keys, so the per-site certificates use a temporary named key in your user key
-  store, deleted on disconnect or crash recovery. Nothing is sent anywhere; the proxy re-encrypts to the real site and
+  authority**: its private key is memory-only and **non-exportable** (even code inside the process can't copy it out),
+  and its public certificate is trusted for your user account only (Windows asks you to confirm each time). It is
+  removed on disconnect or on the next launch after a crash. The CA lasts 12 hours (decryption stops 15 minutes before
+  expiry until you reconnect) and per-site certificates last 2 hours and are re-issued hourly. Windows' TLS stack can't
+  use memory-only keys, so per-site certificates use a temporary, non-exportable named key in your user key store,
+  deleted on disconnect or crash recovery. While HTTPS scrubbing is on, CipherDNS also **hardens its own process**: it
+  denies other processes memory-read, memory-write, thread-creation, handle-duplication and suspend access, blocks
+  loading unsigned/remote/low-integrity DLLs, and disables legacy extension points (set `CIPHERDNS_NO_HARDEN=1` to
+  skip; skipped automatically under a debugger). This stops ordinary malware; it cannot stop SYSTEM, debug-privileged
+  tools or kernel drivers. Nothing is sent anywhere; the proxy re-encrypts to the real site and
   **rejects** bad real-site certificates instead of accepting them. These are never decrypted: banks, brokerages,
   crypto exchanges, password managers, `.gov`/`.mil`, health sites, Microsoft/Google/Apple sign-in, Windows Update,
   Norton/Gen services and IP-address hosts, and any site whose client rejects the local certificate (certificate
-  pinning) is added to that list for the session. Limits: while it is on, a program that can read CipherDNS's memory
-  could impersonate sites to you; each request uses its own connection (HTTP/1.1), so pages load a bit slower; Chrome,
+  pinning) is added to that list for the session. Limits: while it is on, a program with SYSTEM or kernel-level access
+  could still abuse the local certificate authority; each request uses its own connection (HTTP/1.1), so pages load a bit slower; Chrome,
   Edge and Brave use the Windows certificate store, but Firefox keeps its own (enable
   `security.enterprise_roots.enabled` in `about:config`; not verified here); Windows may block or warn about the root
   certificate if security software objects.
