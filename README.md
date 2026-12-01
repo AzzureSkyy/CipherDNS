@@ -10,7 +10,7 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.0: `64864CB35CB83A8B3502583504E1F0F06ED241AC195A07BFB503660F6F8DEA97`.
+SHA-256 of 1.1.0: `77BA853EB22698F1CA962F940EC96828C6EB08894A31BAA9D88FDAAA67677D7D`.
 
 ## Services
 | Service | Type |
@@ -132,7 +132,7 @@ Copy `bin\publish\win-x64\` (the exe plus `engine\`) anywhere.
 folder, can add a desktop shortcut, start-at-sign-in and the local root certificate (Firefox policy included), and puts
 `unins000.exe` in the install folder. Installing over a running copy, or uninstalling, first stops it and restores
 Windows DNS/proxy/TCP settings; uninstalling also removes the certificate and its key. Silent install:
-`CipherDNS-Setup-<version>.exe /VERYSILENT /DIR="D:\Apps\CipherDNS"`.
+`CipherDNS-Setup-<version>.exe /VERYSILENT /DIR="D:\Apps\CipherDNS"`. Silent installs also accept `/rootca=0` (skip the local root certificate), `/desktopicon=1` and `/startup=1`.
 
 Starting checks give clear errors instead of failing silently: missing engine files, or another program
 already using 127.0.0.1:53 (the owning process is named). IPv6 loopback (`::1`) is used only if the machine has it.
