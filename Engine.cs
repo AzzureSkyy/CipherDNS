@@ -18,6 +18,7 @@ public sealed class Engine : IDisposable
     bool maskTcp;
     bool scrubHttp;
     bool decryptHttps;
+    bool spoofGpu;
     System.Threading.Timer? watchdog;
 
     public event Action<string>? Log;
@@ -98,13 +99,14 @@ public sealed class Engine : IDisposable
         catch { }
     }
 
-    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true, bool scrubHttp = true, bool decryptHttps = false)
+    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true, bool scrubHttp = true, bool decryptHttps = false, bool spoofGpu = true)
     {
         Stop(restoreDns: false);
         this.lockDns = lockDns;
         this.maskTcp = maskTcp;
         this.scrubHttp = scrubHttp;
         this.decryptHttps = decryptHttps;
+        this.spoofGpu = spoofGpu;
         KillOrphanEngines();
         Preflight();
         ResetRunDir();
@@ -232,7 +234,7 @@ public sealed class Engine : IDisposable
             RestoreWindowsDns();
             DeleteTempData();
         }
-        else RemoveDnsLock();
+        else { RemoveDnsLock(); FlushDnsCache(); }
     }
 
     static string BuildConfig(Provider provider, bool blockIpv6)
@@ -374,15 +376,16 @@ public sealed class Engine : IDisposable
             Log?.Invoke($"DNS for '{a.Name}' set to CipherDNS.");
             changed = true;
         }
-        if (changed) RunPs("Clear-DnsClientCache");
+        if (changed) FlushDnsCache();
     }
 
     void PointWindowsDnsHere()
     {
+        Program.StartGuard();
         EnforceDns();
         if (lockDns) AddDnsLock();
         if (maskTcp) TcpStack.Apply(Log);
-        if (scrubHttp) HeaderProxy.Start(Log, decryptHttps);
+        if (scrubHttp) HeaderProxy.Start(Log, decryptHttps, spoofGpu);
     }
 
     void Watchdog()
@@ -407,7 +410,7 @@ public sealed class Engine : IDisposable
         TcpStack.Restore(Log);
         HeaderProxy.Stop(Log);
         RemoveDnsLock();
-        if (!File.Exists(BackupPath)) return;
+        if (!File.Exists(BackupPath)) { FlushDnsCache(); return; }
         foreach (var line in File.ReadAllLines(BackupPath))
         {
             var parts = line.Split('\t');
@@ -421,7 +424,7 @@ public sealed class Engine : IDisposable
             Log?.Invoke($"DNS for '{parts[0]}' restored.");
         }
         File.Delete(BackupPath);
-        RunPs("Clear-DnsClientCache");
+        FlushDnsCache();
     }
 
     static bool IsDhcpDns(string alias)
@@ -448,11 +451,32 @@ public sealed class Engine : IDisposable
             RedirectStandardOutput = true, RedirectStandardError = true,
         };
         using var p = Process.Start(psi)!;
-        p.ErrorDataReceived += (_, _) => { };
-        p.BeginErrorReadLine();
-        var output = p.StandardOutput.ReadToEnd();
-        p.WaitForExit(15000);
-        return output;
+        // Read asynchronously and enforce the timeout: a hung PowerShell must never freeze the app (this runs on the UI thread at startup).
+        var output = p.StandardOutput.ReadToEndAsync();
+        _ = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(30_000))
+        {
+            try { p.Kill(entireProcessTree: true); } catch { }
+            return "";
+        }
+        p.WaitForExit(); // flush the redirected streams
+        return output.Result;
+    }
+
+    /// <summary>Drops Windows' cached DNS answers so nothing answered by the old resolver (or before the VPN lock) is reused.</summary>
+    internal static void FlushDnsCache()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "ipconfig.exe"), "/flushdns")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using var p = Process.Start(psi);
+            if (p == null) return;
+            _ = p.StandardOutput.ReadToEndAsync();
+            _ = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(10_000)) p.Kill(entireProcessTree: true);
+        }
+        catch { }
     }
 
     static string Q(string s) => s.Replace("'", "''");

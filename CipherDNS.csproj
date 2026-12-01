@@ -9,10 +9,12 @@
 	<AssemblyName>CipherDNS</AssemblyName>
 	<ApplicationManifest>app.manifest</ApplicationManifest>
 	<ApplicationIcon>CipherDNS.ico</ApplicationIcon>
+	<Version>1.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
-	<None Include="engine\**" CopyToOutputDirectory="PreserveNewest" LinkBase="engine" />
+	<!-- ExcludeFromSingleFile keeps the engine as real files next to the exe; the bundler would otherwise embed the native exe. -->
+	<None Include="engine\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" LinkBase="engine" />
   </ItemGroup>
 
   <!-- On a fresh clone the engine isn't in the repo; download it (checksum-verified) before building. -->
@@ -20,7 +22,7 @@
 	<Message Importance="high" Text="Downloading the dnscrypt-proxy engine..." />
 	<Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\get-engine.ps1&quot;" />
 	<ItemGroup>
-	  <None Include="engine\**" CopyToOutputDirectory="PreserveNewest" LinkBase="engine" />
+	  <None Include="engine\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" LinkBase="engine" />
 	</ItemGroup>
   </Target>
 

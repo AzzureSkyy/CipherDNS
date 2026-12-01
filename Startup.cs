@@ -49,10 +49,22 @@ static class Startup
             CreateNoWindow = true, UseShellExecute = false,
             RedirectStandardOutput = true, RedirectStandardError = true,
         })!;
-        p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return p.ExitCode == 0;
+        var (code, _) = Run(p);
+        return code == 0;
+    }
+
+    // A hung child process must never freeze the app: read output in the background and give up after a minute.
+    static (int Code, string Output) Run(Process p)
+    {
+        var output = p.StandardOutput.ReadToEndAsync();
+        _ = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(60_000))
+        {
+            try { p.Kill(entireProcessTree: true); } catch { }
+            return (-1, "");
+        }
+        p.WaitForExit(); // flush the redirected streams
+        return (p.ExitCode, output.Result);
     }
 
     static (int Code, string Output) Schtasks(string args)
@@ -62,9 +74,6 @@ static class Startup
             CreateNoWindow = true, UseShellExecute = false,
             RedirectStandardOutput = true, RedirectStandardError = true,
         })!;
-        var output = p.StandardOutput.ReadToEnd();
-        p.StandardError.ReadToEnd();
-        p.WaitForExit();
-        return (p.ExitCode, output);
+        return Run(p);
     }
 }

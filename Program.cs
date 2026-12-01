@@ -3,15 +3,96 @@ namespace CipherDNS;
 static class Program
 {
     [STAThread]
-    static void Main(string[] args)
+    static int Main(string[] args)
     {
+        // Installer / uninstaller helpers for the permanent local root certificate (exit code 0 = ok).
+        if (args.Contains("--install-ca")) return MitmCa.InstallPermanent();
+        if (args.Contains("--remove-ca")) { MitmCa.RemovePermanent(); return 0; }
+        if (args.Contains("--check-ca")) return MitmCa.IsPermanentInstalled() ? 0 : 1;
+
+        // Used by the installer / uninstaller: stop any running copy and put Windows back the way it was.
+        if (args.Contains("--cleanup"))
+        {
+            Cleanup(removeStartup: args.Contains("--remove-startup"));
+            return 0;
+        }
+
+        if (args.Contains("--enable-startup"))
+        {
+            Startup.Set(true);
+            return 0;
+        }
+
+        // Watches the main app; if it dies without cleaning up (crash, End Task, power loss of the process), put Windows back.
+        var g = Array.IndexOf(args, "--guard");
+        if (g >= 0 && g + 1 < args.Length && int.TryParse(args[g + 1], out var parent))
+            return Guard(parent);
+
         using var single = new Mutex(true, "CipherDNS.SingleInstance", out var first);
         if (!first)
         {
             MessageBox.Show("CipherDNS is already running (check the tray).", "CipherDNS");
-            return;
+            return 0;
         }
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm(args.Contains("--tray")));
+        return 0;
+    }
+
+    static int Guard(int parentPid)
+    {
+        try
+        {
+            using var parent = System.Diagnostics.Process.GetProcessById(parentPid);
+            parent.WaitForExit();
+        }
+        catch { } // already gone
+        Thread.Sleep(1500);
+        // A clean exit already restored everything (nothing to do). A newly started copy repairs leftovers itself on launch.
+        if (Mutex.TryOpenExisting("CipherDNS.SingleInstance", out var other)) { other.Dispose(); return 0; }
+        Cleanup(removeStartup: false, killOthers: false);
+        return 0;
+    }
+
+    static bool guardStarted;
+
+    /// <summary>Starts the guard for this process, once. It is launched through cmd so it is not a child of the app and survives "end process tree".</summary>
+    public static void StartGuard()
+    {
+        if (guardStarted || Environment.ProcessPath is not { } exe) return;
+        guardStarted = true;
+        try
+        {
+            var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cmd,
+                $"/c start \"\" /b \"{exe}\" --guard {Environment.ProcessId}")
+            { UseShellExecute = false, CreateNoWindow = true })?.Dispose();
+        }
+        catch { guardStarted = false; }
+    }
+
+    static void Cleanup(bool removeStartup, bool killOthers = true)
+    {
+        var self = Environment.ProcessId;
+        var exe = Environment.ProcessPath;
+        foreach (var p in killOthers ? System.Diagnostics.Process.GetProcessesByName("CipherDNS") : [])
+        {
+            try
+            {
+                // Only the copy being replaced or removed, never a different install of the app.
+                if (p.Id != self && string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase))
+                { p.Kill(entireProcessTree: true); p.WaitForExit(5000); }
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        try
+        {
+            using var engine = new Engine();
+            engine.RestoreWindowsDns();
+            engine.CleanupStale();
+        }
+        catch { }
+        if (removeStartup) { try { Startup.Set(false); } catch { } }
     }
 }

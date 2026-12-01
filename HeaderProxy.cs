@@ -48,17 +48,19 @@ static class HeaderProxy
     static CancellationTokenSource? cts;
     static MitmCa.Authority? authority;
     static int expiredLogged;
+    static bool spoofGpu;
     static Action<string>? log;
     static string ourServer = "";
 
     public static bool IsRunning => listener != null;
 
-    public static void Start(Action<string>? logger, bool decryptHttps = false)
+    public static void Start(Action<string>? logger, bool decryptHttps = false, bool spoofGpuDetails = false)
     {
         lock (gate)
         {
             if (listener != null) { EnsureApplied(); return; }
             log = logger;
+            spoofGpu = spoofGpuDetails;
             Restore(null); // leftovers from a crashed session
             MitmCa.Authority? ca = null;
             try
@@ -77,8 +79,14 @@ static class HeaderProxy
                     ProcessHardening.Apply(log);
                     try
                     {
-                        ca = new MitmCa.Authority();
-                        MitmCa.Install(ca);
+                        ca = MitmCa.Authority.OpenPermanent();
+                        if (ca == null)
+                        {
+                            ca = new MitmCa.Authority();
+                            MitmCa.Install(ca);
+                        }
+                        else
+                            log?.Invoke($"Using the installed local root certificate (valid until {ca.RootNotAfter.LocalDateTime:yyyy-MM-dd}).");
                     }
                     catch (Exception ex)
                     {
@@ -89,13 +97,16 @@ static class HeaderProxy
                     }
                 }
 
-                var port = Listen(ca);
+                var port = Listen(ca, spoofGpu);
                 ourServer = ca != null ? $"http=127.0.0.1:{port};https=127.0.0.1:{port}" : $"http=127.0.0.1:{port}";
                 WriteBackup(ca);
                 ApplySettings();
-                var id = Identities.Randomize();
-                log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}, identity this session: {id.Name} "
+                Identities.NewSession();
+                log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}. Each new site gets the next of {Identities.All.Count} browser identities, in a fresh random order "
                     + (ca != null ? "(HTTP and HTTPS)." : "(plain HTTP only; HTTPS untouched)."));
+                if (spoofGpu)
+                    log?.Invoke("GPU details are replaced with older models (one after another, in a random order) on "
+                        + (ca != null ? "HTTP and HTTPS pages." : "plain HTTP pages; turn on HTTPS scrubbing to cover HTTPS pages."));
             }
             catch (Exception ex)
             {
@@ -119,8 +130,9 @@ static class HeaderProxy
     }
 
     /// <summary>Starts the listener only (no system settings). Also used by tests.</summary>
-    internal static int Listen(MitmCa.Authority? ca)
+    internal static int Listen(MitmCa.Authority? ca, bool spoofGpuDetails = false)
     {
+        spoofGpu = spoofGpuDetails;
         var l = new TcpListener(IPAddress.Loopback, 0);
         l.Start();
         listener = l;
@@ -244,16 +256,16 @@ static class HeaderProxy
         }
     }
 
-    readonly record struct Head(byte[] Buf, int Total, int End);
+    internal readonly record struct Head(byte[] Buf, int Total, int End);
 
     /// <summary>Reads up to and including the blank line ending the header block. Null on EOF.</summary>
-    static async Task<Head?> ReadHead(Stream s, CancellationToken ct)
+    internal static async Task<Head?> ReadHead(Stream s, CancellationToken ct, int timeoutSeconds = 30)
     {
         var buf = new byte[65536];
         var total = 0;
         var end = -1;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         while (end < 0 && total < buf.Length)
         {
             var n = await s.ReadAsync(buf.AsMemory(total), timeout.Token);
@@ -325,21 +337,22 @@ static class HeaderProxy
                     return;
                 }
                 if (Interlocked.Exchange(ref expiredLogged, 1) == 0)
-                    log?.Invoke("The session certificate is about to expire, so HTTPS is no longer decrypted. Reconnect to renew it.");
+                    log?.Invoke("The local certificate is about to expire, so HTTPS is no longer decrypted. Reconnect to renew it.");
             }
 
             upstream = await ConnectUpstream(host, port, ct);
             if (upstream == null) { await Reply(cs, 502, "Bad Gateway"); return; }
             var us = upstream.GetStream();
             var extra = head.Total - head.End - 4;
+            var page = !isConnect && spoofGpu && PageInjector.IsPageRequest(lines.Skip(1));
 
             if (isConnect)
                 await cs.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
             else
-                await us.WriteAsync(Scrub(method, path, first[2], lines.Skip(1), host, port, 80), ct);
+                await us.WriteAsync(Scrub(method, path, first[2], lines.Skip(1), host, port, 80, page), ct);
             if (extra > 0) await us.WriteAsync(head.Buf.AsMemory(head.End + 4, extra), ct);
 
-            await Pipe(cs, us, upstream.Client, ct);
+            await Pipe(cs, us, upstream.Client, ct, page ? (method, host) : null);
         }
         catch { }
         finally { upstream?.Dispose(); }
@@ -390,26 +403,30 @@ static class HeaderProxy
             return;
         }
 
-        await us.WriteAsync(Scrub(first[0], first[1], first[2], lines.Skip(1), host, port, 443), ct);
+        var page = spoofGpu && PageInjector.IsPageRequest(lines.Skip(1));
+        await us.WriteAsync(Scrub(first[0], first[1], first[2], lines.Skip(1), host, port, 443, page), ct);
         var extra = head.Total - head.End - 4;
         if (extra > 0) await us.WriteAsync(head.Buf.AsMemory(head.End + 4, extra), ct);
-        await Pipe(tls, us, null, ct);
+        await Pipe(tls, us, null, ct, page ? (first[0], host) : null);
+        // A body that ends with the connection must end with a proper TLS close, or clients treat it as truncated.
+        try { await tls.ShutdownAsync(); } catch { }
     }
 
     /// <summary>Request body flows up, response flows down; the response side ending finishes the exchange.</summary>
-    static async Task Pipe(Stream client, Stream upstream, Socket? upstreamSocket, CancellationToken ct)
+    static async Task Pipe(Stream client, Stream upstream, Socket? upstreamSocket, CancellationToken ct, (string Method, string Host)? inject = null)
     {
         _ = client.CopyToAsync(upstream, ct).ContinueWith(t =>
         {
             _ = t.Exception;
             try { upstreamSocket?.Shutdown(SocketShutdown.Send); } catch { }
         }, CancellationToken.None);
-        await upstream.CopyToAsync(client, ct);
+        if (inject is { } i) await PageInjector.Respond(upstream, client, i.Method, i.Host, ct);
+        else await upstream.CopyToAsync(client, ct);
     }
 
-    static byte[] Scrub(string method, string path, string version, IEnumerable<string> headerLines, string host, int port, int defaultPort)
+    static byte[] Scrub(string method, string path, string version, IEnumerable<string> headerLines, string host, int port, int defaultPort, bool page = false)
     {
-        var id = Identities.Current;
+        var id = Identities.ForHost(host);
         var upgrade = false;
         var kept = new List<string>();
         string? referer = null;
@@ -424,6 +441,9 @@ static class HeaderProxy
             if (name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)) { kept.Add("User-Agent: " + id.UserAgent); continue; }
             if (name.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)) { kept.Add("Accept-Language: " + id.AcceptLanguage); continue; }
             if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase)) continue;
+            // Only encodings the page rewriter can decode; and no cached-copy checks, so pages always arrive fresh.
+            if (spoofGpu && name.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) { kept.Add("Accept-Encoding: gzip, deflate, br"); continue; }
+            if (page && (name.Equals("If-None-Match", StringComparison.OrdinalIgnoreCase) || name.Equals("If-Modified-Since", StringComparison.OrdinalIgnoreCase))) continue;
             if (Drop.Contains(name) || name.StartsWith("Sec-CH-", StringComparison.OrdinalIgnoreCase)
                 || name.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase)) continue;
             kept.Add($"{name}: {value}");

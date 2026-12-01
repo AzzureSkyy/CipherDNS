@@ -1,20 +1,73 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 namespace CipherDNS;
 
 sealed record Identity(string Name, string UserAgent, string AcceptLanguage);
 
+/// <summary>A shuffled sequence of 0..size-1: every value once per round, a fresh cryptographically random order each round, no repeat across rounds.</summary>
+sealed class ShuffleDeck(int size)
+{
+    readonly int[] order = new int[size];
+    int pos = size, last = -1;
+
+    public int Next()
+    {
+        if (pos >= order.Length) Reshuffle();
+        return last = order[pos++];
+    }
+
+    void Reshuffle()
+    {
+        for (var i = 0; i < order.Length; i++) order[i] = i;
+        for (var i = order.Length - 1; i > 0; i--)
+        {
+            var j = RandomNumberGenerator.GetInt32(i + 1);
+            (order[i], order[j]) = (order[j], order[i]);
+        }
+        if (order.Length > 1 && order[0] == last)
+        {
+            var j = 1 + RandomNumberGenerator.GetInt32(order.Length - 1);
+            (order[0], order[j]) = (order[j], order[0]);
+        }
+        pos = 0;
+    }
+}
+
 /// <summary>
-/// 25 self-consistent desktop browser identities (UA + Accept-Language). One is picked at random for each connection
-/// session and then kept for the whole session, because changing it per request breaks logins and looks like a bot.
+/// 25 self-consistent desktop browser identities (UA + Accept-Language), dealt one after the other from a shuffled
+/// sequence: every identity is used once before any repeats, and the order is reshuffled from a cryptographic RNG each
+/// round. Each new site gets the next identity and keeps it for the whole session, because changing it between requests
+/// to the same site breaks logins and looks like a bot. A new connection session starts a new random sequence.
 /// Windows and mobile identities are left out: not the real OS, and mobile would switch sites to mobile layouts.
 /// </summary>
 static class Identities
 {
     public static IReadOnlyList<Identity> All { get; } = Build();
-    public static Identity Current { get; private set; } = All[0];
+    static readonly object gate = new();
+    static readonly ConcurrentDictionary<string, Identity> bySite = new(StringComparer.OrdinalIgnoreCase);
+    static ShuffleDeck deck = new(All.Count);
 
-    public static Identity Randomize() => Current = All[RandomNumberGenerator.GetInt32(All.Count)];
+    public static void NewSession()
+    {
+        lock (gate)
+        {
+            bySite.Clear();
+            deck = new ShuffleDeck(All.Count);
+        }
+        Gpus.NewSession();
+    }
+
+    public static Identity ForHost(string host)
+    {
+        var key = Gpus.SiteKey(host);
+        if (bySite.TryGetValue(key, out var known)) return known;
+        lock (gate)
+        {
+            if (bySite.TryGetValue(key, out known)) return known;
+            return bySite[key] = All[deck.Next()];
+        }
+    }
 
     static List<Identity> Build()
     {
