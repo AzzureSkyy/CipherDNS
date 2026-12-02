@@ -21,51 +21,21 @@ public sealed class MainForm : Form
     readonly Button connect = Theme.MakeButton("Connect", primary: true);
     readonly Button disconnect = Theme.MakeButton("Disconnect");
     readonly Button test = Theme.MakeButton("Test");
-    readonly CheckBox blockIpv6 = new()
-    {
-        Text = "Block IPv6 lookups (AAAA)", AutoSize = true, Checked = true,
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(8, 6, 0, 0),
-    };
-    readonly CheckBox lockDns = new()
-    {
-        Text = "Lock DNS (override VPN DNS)", AutoSize = true, Checked = true,
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
-    };
-    readonly CheckBox maskTcp = new()
-    {
-        Text = "Mask TCP/IP fingerprint (TTL, timestamps)", AutoSize = true, Checked = true,
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
-    };
-    readonly CheckBox scrubHttp = new()
-    {
-        Text = "Scrub HTTP headers (plain HTTP only)", AutoSize = true, Checked = true,
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
-    };
-    readonly CheckBox decryptHttps = new()
-    {
-        Text = MitmCa.IsPermanentInstalled()
-            ? "Also scrub HTTPS (uses the local root certificate from setup)"
-            : "Also scrub HTTPS (trusts a temporary local certificate)",
-        AutoSize = true, Checked = MitmCa.IsPermanentInstalled(),
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
-    };
-    readonly CheckBox spoofGpu = new()
-    {
-        Text = "Spoof GPU, screen and OS details (rotating)", AutoSize = true, Checked = true,
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
-    };
-    readonly CheckBox blockTelemetry = new()
-    {
-        Text = "Block telemetry / ad targeting and randomize device IDs", AutoSize = true, Checked = true,
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
-    };
+    static ToggleSwitch Sw(string text, bool on) => new() { Text = text, Checked = on };
+    readonly ToggleSwitch blockIpv6 = Sw("Block IPv6 lookups (AAAA)", true);
+    readonly ToggleSwitch lockDns = Sw("Lock DNS (override VPN DNS)", true);
+    readonly ToggleSwitch maskTcp = Sw("Mask TCP/IP fingerprint (TTL, timestamps)", true);
+    readonly ToggleSwitch scrubHttp = Sw("Scrub HTTP headers (plain HTTP only)", true);
+    readonly ToggleSwitch decryptHttps = Sw(MitmCa.IsPermanentInstalled()
+        ? "Also scrub HTTPS (uses the local root certificate)"
+        : "Also scrub HTTPS (trusts a temporary local certificate)", MitmCa.IsPermanentInstalled());
+    readonly ToggleSwitch spoofGpu = Sw("Spoof GPU, screen and OS details (rotating)", true);
+    readonly ToggleSwitch blockTelemetry = Sw("Block telemetry / ad targeting, randomize device IDs", true);
+    readonly ToggleSwitch tuneNet = Sw("Network speed tuning (nettune)", false);
     readonly NotifyIcon tray = new() { Text = "CipherDNS", Visible = true };
     readonly Icon iconOn = AppIcon.Create(true), iconOff = AppIcon.Create(false);
-    readonly CheckBox runAtStartup = new()
-    {
-        Text = "Run at Windows startup", AutoSize = true,
-        ForeColor = Theme.Text, Font = new Font("Segoe UI", 9.5f), Margin = new Padding(12, 6, 0, 0),
-    };
+    readonly ToggleSwitch runAtStartup = Sw("Run at Windows startup", false);
+    readonly ToolTip tips = new() { InitialDelay = 400, AutoPopDelay = 12000 };
     readonly bool startHidden;
     bool quitting;
 
@@ -78,8 +48,11 @@ public sealed class MainForm : Form
         BackColor = Theme.Back;
         ForeColor = Theme.Text;
         Font = new Font("Segoe UI", 9.5f);
-        ClientSize = new Size(880, 620);
-        MinimumSize = new Size(640, 480);
+        ClientSize = new Size(900, 780);
+        MinimumSize = new Size(720, 560);
+        var work = Screen.FromPoint(Cursor.Position).WorkingArea;
+        if (Height > work.Height) Height = work.Height;
+        if (Width > work.Width) Width = work.Width;
         StartPosition = FormStartPosition.CenterScreen;
         Icon = iconOn;
 
@@ -100,17 +73,44 @@ public sealed class MainForm : Form
         list.Resize += (_, _) => FitLastColumn();
         list.ColumnWidthChanging += (_, e) => { e.Cancel = true; e.NewWidth = list.Columns[e.ColumnIndex].Width; };
 
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 12) };
-        buttons.Controls.AddRange([connect, disconnect, test, blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, spoofGpu, blockTelemetry, runAtStartup]);
-                runAtStartup.Checked = Startup.IsEnabled();
-                _ = Task.Run(Startup.UpgradeIfNeeded);
-                runAtStartup.CheckedChanged += (_, _) =>
-                {
-                    if (Startup.Set(runAtStartup.Checked))
-                        Append(runAtStartup.Checked ? "Will start at Windows logon and auto-connect to the fastest server." : "Removed from Windows startup.");
-                    else
-                        Append("Could not change the startup setting.");
-                };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 14, 0, 10) };
+        buttons.Controls.AddRange([connect, disconnect, test]);
+
+        // Two columns of on/off switches; labels that don't fit are cut short and shown in full as a tooltip.
+        var switches = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 14), BackColor = Theme.Back };
+        switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, spoofGpu, blockTelemetry, tuneNet, runAtStartup })
+        {
+            s.Dock = DockStyle.Fill;
+            tips.SetToolTip(s, s.Text);
+            switches.Controls.Add(s);
+        }
+        tips.SetToolTip(tuneNet, "Applies the nettune performance settings to your network adapters (Wi-Fi and Ethernet, any brand; options a driver doesn't have are skipped): " +
+            "TCP auto-tuning and receive coalescing, fastest Wi-Fi band and standard, highest transmit power, no adapter power saving, " +
+            "wireless Maximum Performance power plan. Re-applied every 30 minutes and on network changes; your original values are put back when you switch it off or quit.");
+        runAtStartup.Checked = Startup.IsEnabled();
+        _ = Task.Run(Startup.UpgradeIfNeeded);
+        runAtStartup.CheckedChanged += (_, _) =>
+        {
+            if (Startup.Set(runAtStartup.Checked))
+                Append(runAtStartup.Checked ? "Will start at Windows logon, auto-connect to the fastest server and apply network tuning." : "Removed from Windows startup.");
+            else
+                Append("Could not change the startup setting.");
+        };
+        tuneNet.CheckedChanged += (_, _) =>
+        {
+            var on = tuneNet.Checked;
+            Append(on ? "Applying network tuning..." : "Removing network tuning...");
+            QueueTune(on, announce: true);
+            if (on) tuneTimer.Start(); else tuneTimer.Stop();
+        };
+        tuneTimer.Tick += (_, _) => QueueTune(true, announce: false);
+        netChangeTimer.Tick += (_, _) => { netChangeTimer.Stop(); if (tuneNet.Checked) QueueTune(true, announce: false); };
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (_, _) => Ui(() => { netChangeTimer.Stop(); netChangeTimer.Start(); });
+        // Leftovers from a crashed session are put back first; the logon (--tray) start then tunes again.
+        if (NetTune.IsApplied) tuneChain = Task.Run(() => NetTune.Restore(line => Ui(() => Append(line))));
+        if (startHidden) tuneNet.Checked = true;
         connect.Click += (_, _) => Connect();
         disconnect.Click += (_, _) => Disconnect();
         test.Click += async (_, _) => Append(await Engine.TestAsync());
@@ -120,20 +120,27 @@ public sealed class MainForm : Form
         // Rows size to their content; only the list and log stretch, so nothing gets clipped.
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(18, 14, 18, 16), BackColor = Theme.Back,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(18, 14, 18, 16), BackColor = Theme.Back,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 62));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
         layout.Controls.Add(header, 0, 0);
-        layout.Controls.Add(Framed(list), 0, 1);
+        var listFrame = Framed(list); listFrame.MinimumSize = new Size(0, 130);
+        var logFrame = Framed(log); logFrame.MinimumSize = new Size(0, 110);
+        layout.Controls.Add(listFrame, 0, 1);
         layout.Controls.Add(buttons, 0, 2);
-        layout.Controls.Add(logLabel, 0, 3);
-        layout.Controls.Add(Framed(log), 0, 4);
-        Controls.Add(layout);
+        layout.Controls.Add(switches, 0, 3);
+        layout.Controls.Add(logLabel, 0, 4);
+        layout.Controls.Add(logFrame, 0, 5);
+        // On a small screen the page scrolls instead of clipping the bottom row.
+        var host = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Back, AutoScrollMinSize = new Size(0, 640) };
+        host.Controls.Add(layout);
+        Controls.Add(host);
 
         var menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
         menu.Items.Add("Open", null, (_, _) => ShowWindow());
@@ -184,6 +191,20 @@ public sealed class MainForm : Form
     }
 
     readonly System.Windows.Forms.Timer retryTimer = new() { Interval = 10_000 };
+    readonly System.Windows.Forms.Timer tuneTimer = new() { Interval = 30 * 60_000 };
+    readonly System.Windows.Forms.Timer netChangeTimer = new() { Interval = 6_000 };
+    // Tuning changes run one after another in the background so the window never waits for PowerShell and quick toggles stay in order.
+    Task tuneChain = Task.CompletedTask;
+
+    void QueueTune(bool on, bool announce)
+    {
+        void Log(string line) => Ui(() => Append(line));
+        tuneChain = tuneChain.ContinueWith(_ =>
+        {
+            try { if (on) NetTune.Apply(Log, announce); else NetTune.Restore(Log); }
+            catch (Exception e) { Log("Network tuning error: " + e.Message); }
+        }, TaskScheduler.Default);
+    }
     readonly System.Windows.Forms.Timer vpnTimer = new() { Interval = 3_000 };
     string? lastVpn;
     // True from Connect until the user disconnects or quits; while set, any failure triggers an automatic fresh reconnect.
@@ -384,6 +405,10 @@ public sealed class MainForm : Form
             }
             wantConnected = false;
             retryTimer.Stop();
+            tuneTimer.Stop();
+            netChangeTimer.Stop();
+            // Put the network settings back before leaving (nothing is left tuned once the app is closed).
+            try { tuneChain.Wait(60_000); NetTune.Restore(null); } catch { }
             vpnTimer.Stop();
             engine.Dispose();
             tray.Visible = false;

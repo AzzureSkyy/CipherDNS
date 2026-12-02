@@ -36,14 +36,14 @@ Edit `Providers.cs` to add more; names come from the official
   network changes and every few seconds. "Lock DNS" also adds a catch-all Windows name-resolution policy so all
   lookups go to the engine whatever a VPN sets, plus a best-effort firewall rule blocking other plain DNS
   (some third-party firewalls stop Windows from enforcing it; the log says which case applies).
-- **TCP/IP fingerprint masking** (on by default, checkbox): once connected, sets the initial TTL/hop limit to 64
+- **TCP/IP fingerprint masking** (on by default, switch): once connected, sets the initial TTL/hop limit to 64
   and turns on TCP timestamps, so outgoing connections no longer look like stock Windows (TTL 128, no timestamps)
   to p0f-style fingerprinting sites. A VPN doesn't hide this because it forwards your TCP packets unchanged.
   Originals are saved in `%TEMP%` and restored on disconnect/quit, or on the next launch after a crash.
   Limits: the TCP option *order*, SYN window size and MSS are fixed by the Windows kernel (changing them needs a
   packet-rewriting driver), so this makes the fingerprint generic/inconsistent rather than a perfect impersonation,
   and a site comparing it with your browser's User-Agent could notice the mismatch.
-- **HTTP header scrubbing** (on by default, checkbox): a small local proxy on `127.0.0.1` (random port) is set as the
+- **HTTP header scrubbing** (on by default, switch): a small local proxy on `127.0.0.1` (random port) is set as the
   per-user Windows proxy. For plain-HTTP requests it replaces `User-Agent` and `Accept-Language` with a random
   one of **25 built-in identities** (Safari / Chrome / Edge / Firefox / Opera on macOS; Safari / Chrome / Firefox / Edge on
   iOS; Chrome / Firefox / Samsung Internet / Edge / Opera on Android; never your real Windows, and no Linux or ChromeOS;
@@ -56,7 +56,7 @@ Edit `Providers.cs` to add more; names come from the official
   `X-Real-IP`, `From` and any cross-site `Referer`. LAN and loopback addresses bypass it. Your previous proxy
   settings are saved in `%TEMP%` and restored on disconnect/quit, or on the next launch after a crash; if another
   proxy or PAC script is already configured, scrubbing is skipped rather than overriding it.
-- **HTTPS scrubbing** (checkbox "Also scrub HTTPS"; on by default only if the installer's root certificate is installed,
+- **HTTPS scrubbing** (switch "Also scrub HTTPS"; on by default only if the installer's root certificate is installed,
   otherwise off): HTTPS headers are encrypted end to end, so scrubbing them means decrypting locally.
   - **Installer certificate** (optional installer task): the installer generates a **local root certificate on your PC**
     (never shipped, so no two installs share a key), trusts it machine-wide, and the uninstaller removes it. Its key is
@@ -89,7 +89,7 @@ Edit `Providers.cs` to add more; names come from the official
   by the GPU / screen / OS spoofing below. For the rest use a browser built
   for it (Firefox `privacy.resistFingerprinting`, Brave, Tor Browser).
   Only apps that honour the Windows proxy setting (browsers, most desktop apps) are affected.
-- **GPU, screen and OS spoofing** (on by default, checkbox "Spoof GPU, screen and OS details"): pages read your graphics
+- **GPU, screen and OS spoofing** (on by default, switch "Spoof GPU, screen and OS details"): pages read your graphics
   card, monitor and OS through JavaScript (WebGL / WebGPU, `screen.*`, `navigator.*`), not through headers. CipherDNS
   inserts a small script at the top of HTML pages it can read (plain
   HTTP, plus HTTPS when HTTPS scrubbing is on) that makes the browser report a **different GPU, monitor and OS** than the real ones.
@@ -108,7 +108,7 @@ Edit `Providers.cs` to add more; names come from the official
   touch events still describe the real device); dedicated
   workers, pages whose policy is set with a `<meta>` tag, and Safari-style identities (which only ever report "Apple GPU")
   show no GPU rotation; WebGPU adapter info is also replaced but WebGPU limits are real.
-- **Telemetry and ad targeting** (on by default, checkbox "Block telemetry / ad targeting and randomize device IDs"):
+- **Telemetry and ad targeting** (on by default, switch "Block telemetry / ad targeting and randomize device IDs"):
   - **DNS blocklist**: about 90 rules are written to `blocked-names.txt` and loaded by dnscrypt-proxy, so lookups for
     non-essential Windows diagnostics (`telemetry.microsoft.com`, `events.data.microsoft.com`, ...), NVIDIA experience telemetry,
     ad exchanges, ad-ID / device-graph services, session-recording and measurement tools and mobile ad SDKs are refused.
@@ -123,6 +123,20 @@ Edit `Providers.cs` to add more; names come from the official
     by ID; everything is regenerated when you reconnect.
   - Limits: POST bodies and ID values stored in cookies or JavaScript are not rewritten; apps that use hard-coded IPs or their
     own DNS-over-HTTPS bypass the blocklist; a site that ties a login or "remember this device" to a device ID may ask you to verify again.
+- **Network speed tuning** (off by default, switch "Network speed tuning (nettune)"; based on the `nettune` project): works on any
+  PC and any adapter brand, independent of the DNS connection. For every connected physical adapter it applies the settings
+  the driver actually offers and skips the rest:
+  - system-wide: TCP auto-tuning Normal, scaling heuristics off, receive segment coalescing on;
+  - Wi-Fi: MIMO power save off, preferred band 6/5 GHz, throughput booster on, lowest roaming aggressiveness, highest transmit
+    power, newest wireless mode, 5/6 GHz channel width Auto;
+  - all adapters: Energy-Efficient Ethernet and selective suspend off, "allow the computer to turn off this device" off;
+  - the wireless adapter power plan setting set to Maximum Performance.
+
+  Your original values are saved in `%TEMP%\CipherDNS\nettune-backup.txt` before anything changes and put back when you switch
+  it off, quit, after a crash (the crash guard) or on the next launch. Unlike the original scheduled task it is therefore not
+  permanent. While on, it is re-applied every 30 minutes and shortly after a network change. The `--tray` logon start turns it
+  on automatically. Some driver options may need the adapter to reconnect before they take effect.
+- All options are on/off switches in the window (hover for the full description).
 - Nothing is stored in AppData and the last-used service is not remembered. The `--tray` logon start
   always connects to Automatic (retrying a few times if the network isn't up yet).
 - Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash

@@ -450,7 +450,7 @@ public sealed class Engine : IDisposable
         return servers.All(s => IPAddress.TryParse(s, out var ip) && IPAddress.IsLoopback(ip));
     }
 
-    internal static string RunPs(string command)
+    internal static string RunPs(string command, int timeoutMs = 30_000)
     {
         // Encoded command + absolute path: no quoting problems with odd adapter names and no dependence on PATH.
         var exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -465,7 +465,7 @@ public sealed class Engine : IDisposable
         // Read asynchronously and enforce the timeout: a hung PowerShell must never freeze the app (this runs on the UI thread at startup).
         var output = p.StandardOutput.ReadToEndAsync();
         _ = p.StandardError.ReadToEndAsync();
-        if (!p.WaitForExit(30_000))
+        if (!p.WaitForExit(timeoutMs))
         {
             try { p.Kill(entireProcessTree: true); } catch { }
             return "";

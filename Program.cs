@@ -112,6 +112,7 @@ static class Program
             engine.CleanupStale();
         }
         catch { }
+        try { NetTune.Restore(null); } catch { }
         if (removeStartup) { try { Startup.Set(false); } catch { } }
     }
 }
