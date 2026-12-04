@@ -21,6 +21,7 @@ public sealed class MainForm : Form
     readonly Button connect = Theme.MakeButton("Connect", primary: true);
     readonly Button disconnect = Theme.MakeButton("Disconnect");
     readonly Button test = Theme.MakeButton("Test");
+    readonly Button appRules = Theme.MakeButton("App exceptions...");
     static ToggleSwitch Sw(string text, bool on) => new() { Text = text, Checked = on };
     readonly ToggleSwitch blockIpv6 = Sw("Block IPv6 lookups (AAAA)", true);
     readonly ToggleSwitch lockDns = Sw("Lock DNS (override VPN DNS)", true);
@@ -30,6 +31,7 @@ public sealed class MainForm : Form
         ? "Also scrub HTTPS (uses the local root certificate)"
         : "Also scrub HTTPS (trusts a temporary local certificate)", MitmCa.IsPermanentInstalled());
     readonly ToggleSwitch spoofGpu = Sw("Spoof GPU, screen and OS details (rotating)", true);
+    readonly ToggleSwitch smartApps = Sw("Smart apps: only browsers scrubbed, streaming left alone", true);
     readonly ToggleSwitch blockTelemetry = Sw("Block telemetry / ad targeting, randomize device IDs", true);
     readonly ToggleSwitch tuneNet = Sw("Network speed tuning (nettune)", false);
     readonly NotifyIcon tray = new() { Text = "CipherDNS", Visible = true };
@@ -74,18 +76,30 @@ public sealed class MainForm : Form
         list.ColumnWidthChanging += (_, e) => { e.Cancel = true; e.NewWidth = list.Columns[e.ColumnIndex].Width; };
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 14, 0, 10) };
-        buttons.Controls.AddRange([connect, disconnect, test]);
+        buttons.Controls.AddRange([connect, disconnect, test, appRules]);
 
         // Two columns of on/off switches; labels that don't fit are cut short and shown in full as a tooltip.
         var switches = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 14), BackColor = Theme.Back };
         switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, spoofGpu, blockTelemetry, tuneNet, runAtStartup })
+        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, blockTelemetry, tuneNet, runAtStartup })
         {
             s.Dock = DockStyle.Fill;
             tips.SetToolTip(s, s.Text);
             switches.Controls.Add(s);
         }
+        tips.SetToolTip(smartApps, "On: only web browsers are scrubbed (headers, HTTPS decryption, GPU / screen / OS spoofing). Other programs such as the Apple TV app, " +
+            "games and launchers, and known streaming sites (Apple, Netflix, YouTube, Disney+, Prime Video, Spotify ...) are passed through untouched so they keep working. " +
+            "Off: every program that uses the system proxy is scrubbed, except those on your App exceptions list.");
+        tips.SetToolTip(appRules, "Choose programs that are never scrubbed (for example a streaming or video-call app that stops working).");
+        appRules.Click += (_, _) =>
+        {
+            using var dlg = new AppRulesForm();
+            if (dlg.ShowDialog(this) == DialogResult.OK) Append("App exceptions updated: " + (AppRules.LeaveAlone.Count == 0 ? "none." : string.Join(", ", AppRules.LeaveAlone.OrderBy(n => n)) + "."));
+        };
+        // Every option takes effect immediately on a live connection; nothing needs a disconnect or reconnect.
+        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, blockTelemetry })
+            s.CheckedChanged += (_, _) => QueueEngineApply();
         tips.SetToolTip(tuneNet, "Applies the nettune performance settings to your network adapters (Wi-Fi and Ethernet, any brand; options a driver doesn't have are skipped): " +
             "TCP auto-tuning and receive coalescing, fastest Wi-Fi band and standard, highest transmit power, no adapter power saving, " +
             "wireless Maximum Performance power plan. Re-applied every 30 minutes and on network changes; your original values are put back when you switch it off or quit.");
@@ -195,6 +209,21 @@ public sealed class MainForm : Form
     readonly System.Windows.Forms.Timer netChangeTimer = new() { Interval = 6_000 };
     // Tuning changes run one after another in the background so the window never waits for PowerShell and quick toggles stay in order.
     Task tuneChain = Task.CompletedTask;
+    // Option changes are applied to the live connection in order, off the UI thread (they run PowerShell and can take a few seconds).
+    Task engineChain = Task.CompletedTask;
+
+    Options Snapshot() => new(blockIpv6.Checked, lockDns.Checked, maskTcp.Checked, scrubHttp.Checked,
+        decryptHttps.Checked, spoofGpu.Checked, blockTelemetry.Checked, smartApps.Checked);
+
+    void QueueEngineApply()
+    {
+        var o = Snapshot();
+        engineChain = engineChain.ContinueWith(_ =>
+        {
+            try { engine.Apply(o); }
+            catch (Exception e) { Ui(() => Append("Could not apply the change: " + e.Message)); }
+        }, TaskScheduler.Default);
+    }
 
     void QueueTune(bool on, bool announce)
     {
@@ -344,7 +373,7 @@ public sealed class MainForm : Form
             try
             {
                 Append($"Starting DNSCrypt with {provider.Name}...");
-                engine.Start(provider, blockIpv6.Checked, lockDns.Checked, maskTcp.Checked, scrubHttp.Checked, decryptHttps.Checked, spoofGpu.Checked, blockTelemetry.Checked);
+                engine.Start(provider, Snapshot());
             }
             catch (Exception e)
             {
@@ -409,6 +438,7 @@ public sealed class MainForm : Form
             netChangeTimer.Stop();
             // Put the network settings back before leaving (nothing is left tuned once the app is closed).
             try { tuneChain.Wait(60_000); NetTune.Restore(null); } catch { }
+            try { engineChain.Wait(20_000); } catch { }
             vpnTimer.Stop();
             engine.Dispose();
             tray.Visible = false;

@@ -50,6 +50,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Check: WantDeskto
 ; Firefox keeps its own certificate store; this documented policy makes it also trust Windows' (so it trusts the local root).
 ; Only written if no value exists yet, and removed again on uninstall.
 Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\Certificates"; ValueType: dword; ValueName: "ImportEnterpriseRoots"; ValueData: 1; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: WantFirefoxPolicy
+; The app-exceptions list the user builds inside CipherDNS; removed on uninstall (upgrades keep it).
+Root: HKCU; Subkey: "Software\CipherDNS"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
 Filename: "{app}\{#AppExe}"; Parameters: "--enable-startup"; Flags: runhidden; Check: WantStartup; StatusMsg: "Setting up start at sign-in..."

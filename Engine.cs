@@ -5,6 +5,9 @@ using System.Text;
 
 namespace CipherDNS;
 
+/// <summary>The on/off options of a session. They can be changed while connected (see <see cref="Engine.Apply"/>).</summary>
+public sealed record Options(bool BlockIpv6, bool LockDns, bool MaskTcp, bool ScrubHttp, bool DecryptHttps, bool SpoofGpu, bool BlockTelemetry, bool SmartApps = true);
+
 /// <summary>Runs the bundled dnscrypt-proxy engine and points Windows DNS at it.</summary>
 public sealed class Engine : IDisposable
 {
@@ -14,12 +17,12 @@ public sealed class Engine : IDisposable
     readonly object gate = new();
     Process? process;
     bool ready;
-    bool lockDns;
-    bool maskTcp;
-    bool scrubHttp;
-    bool decryptHttps;
-    bool spoofGpu;
-    bool blockTelemetry;
+    // True while the engine process is being swapped for one with a new config, so the app doesn't look disconnected.
+    bool reloading;
+    // Changes whenever a session starts or stops, so a background change that began earlier can tell it is stale.
+    int generation;
+    Options opts = new(true, true, true, true, false, true, true);
+    readonly object applyLock = new();
     System.Threading.Timer? watchdog;
 
     public event Action<string>? Log;
@@ -27,7 +30,7 @@ public sealed class Engine : IDisposable
     public event Action? Ready;
     /// <summary>Engine exited on its own (argument: whether it had been ready).</summary>
     public event Action<bool>? Died;
-    public bool Running => process is { HasExited: false };
+    public bool Running => reloading || process is { HasExited: false };
     public bool IsReady => ready && Running;
     public Provider? Current { get; private set; }
 
@@ -100,25 +103,36 @@ public sealed class Engine : IDisposable
         catch { }
     }
 
-    public void Start(Provider provider, bool blockIpv6, bool lockDns = true, bool maskTcp = true, bool scrubHttp = true, bool decryptHttps = false, bool spoofGpu = true, bool blockTelemetry = true)
+    public void Start(Provider provider, Options options)
     {
         Stop(restoreDns: false);
-        this.lockDns = lockDns;
-        this.maskTcp = maskTcp;
-        this.scrubHttp = scrubHttp;
-        this.decryptHttps = decryptHttps;
-        this.spoofGpu = spoofGpu;
-        this.blockTelemetry = blockTelemetry;
+        lock (gate) opts = options;
         KillOrphanEngines();
         Preflight();
         ResetRunDir();
-        File.WriteAllText(ConfigPath, BuildConfig(provider, blockIpv6, blockTelemetry));
-        if (blockTelemetry)
+        var proc = CreateEngineProcess(provider, options);
+        SeedResolverList();
+        lock (gate)
+        {
+            ready = false;
+            process = proc;
+            Current = provider;
+        }
+        proc.Start();
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        _ = Task.Run(() => WaitUntilServing(proc));
+    }
+
+    // Writes the config for these options and returns the (not yet started) engine process.
+    Process CreateEngineProcess(Provider provider, Options o)
+    {
+        File.WriteAllText(ConfigPath, BuildConfig(provider, o.BlockIpv6, o.BlockTelemetry));
+        if (o.BlockTelemetry)
         {
             File.WriteAllText(Path.Combine(RunDir, Telemetry.BlockedNamesFile), Telemetry.BlockedNames());
             Log?.Invoke($"Blocking non-essential telemetry and ad / device targeting domains ({Telemetry.BlockedCount} rules; Windows Update, driver downloads and sign-in are not affected).");
         }
-        SeedResolverList();
         var psi = new ProcessStartInfo(Path.Combine(engineDir, "dnscrypt-proxy.exe"),
             $"-config \"{ConfigPath}\"")
         {
@@ -132,16 +146,134 @@ public sealed class Engine : IDisposable
         proc.OutputDataReceived += (_, e) => OnEngineLine(proc, e.Data);
         proc.ErrorDataReceived += (_, e) => OnEngineLine(proc, e.Data);
         proc.Exited += (_, _) => OnEngineExited(proc);
+        return proc;
+    }
+
+    /// <summary>
+    /// Applies changed options to a running session without disconnecting: DNS lock, TCP masking, the header proxy and its
+    /// HTTPS / spoofing / telemetry modes are switched on the spot. IPv6 blocking and the telemetry blocklist live in the engine's
+    /// config, so the engine process is swapped for one with the new config (Windows DNS stays pointed at it; lookups pause for a second or two).
+    /// When nothing is connected the options are simply remembered for the next connect.
+    /// </summary>
+    public void Apply(Options n)
+    {
+        lock (applyLock)
+        {
+            Options old; bool up; Provider? prov; int g;
+            lock (gate)
+            {
+                old = opts; opts = n; g = generation;
+                up = process is { HasExited: false }; prov = Current;
+            }
+            if (old == n || !up || prov == null) return;
+
+            if (old.BlockIpv6 != n.BlockIpv6 || old.BlockTelemetry != n.BlockTelemetry)
+                ReloadEngine(prov, n, g);
+
+            if (!IsReady || Stale(g)) { FinishStale(g); return; }
+            try
+            {
+                if (old.LockDns != n.LockDns)
+                {
+                    if (n.LockDns) AddDnsLock();
+                    else { RemoveDnsLock(); Log?.Invoke("DNS lock removed; VPN or adapter DNS settings can be used again."); }
+                }
+                if (old.MaskTcp != n.MaskTcp)
+                {
+                    if (n.MaskTcp) TcpStack.Apply(Log); else TcpStack.Restore(Log);
+                }
+                ApplyProxyChange(old, n);
+            }
+            catch (Exception e) { Log?.Invoke("Could not apply the change: " + e.Message); }
+            FinishStale(g);
+        }
+    }
+
+    bool Stale(int g) { lock (gate) return generation != g; }
+
+    // The session was stopped while a change was being applied: make sure nothing it just switched on is left behind.
+    void FinishStale(int g)
+    {
+        bool stoppedAndIdle;
+        lock (gate) stoppedAndIdle = generation != g && process == null && !reloading;
+        if (stoppedAndIdle) { try { RestoreWindowsDns(); } catch { } }
+    }
+
+    void ApplyProxyChange(Options old, Options n)
+    {
+        if (!n.ScrubHttp)
+        {
+            if (old.ScrubHttp) HeaderProxy.Stop(Log);
+            return;
+        }
+        if (!old.ScrubHttp || old.DecryptHttps != n.DecryptHttps)
+        {
+            HeaderProxy.Stop(null);
+            HeaderProxy.Start(Log, n.DecryptHttps, n.SpoofGpu, n.BlockTelemetry, n.SmartApps);
+            return;
+        }
+        if (old.SpoofGpu != n.SpoofGpu || old.BlockTelemetry != n.BlockTelemetry || old.SmartApps != n.SmartApps)
+            HeaderProxy.SetOptions(Log, n.SpoofGpu, n.BlockTelemetry, n.SmartApps);
+    }
+
+    void ReloadEngine(Provider prov, Options n, int g)
+    {
+        Process? oldp;
         lock (gate)
         {
-            ready = false;
-            process = proc;
-            Current = provider;
+            if (generation != g || process == null) return;
+            oldp = process;
+            process = null;
+            reloading = true;
         }
-        proc.Start();
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-        _ = Task.Run(() => WaitUntilServing(proc));
+        Log?.Invoke("Reloading the DNS engine with the new settings...");
+        try { oldp.Kill(entireProcessTree: true); oldp.WaitForExit(3000); } catch { }
+        oldp.Dispose();
+        Process? newp = null;
+        try
+        {
+            newp = CreateEngineProcess(prov, n);
+            newp.Start();
+            bool abandoned;
+            lock (gate)
+            {
+                abandoned = generation != g;
+                if (!abandoned) { process = newp; reloading = false; }
+            }
+            if (abandoned)
+            {
+                try { newp.Kill(entireProcessTree: true); } catch { }
+                newp.Dispose();
+                return;
+            }
+            newp.BeginOutputReadLine();
+            newp.BeginErrorReadLine();
+            if (newp.HasExited) { OnEngineExited(newp); return; }
+            var serving = WaitUntilServing(newp);
+            if (serving.Wait(20_000)) Log?.Invoke("DNS engine reloaded.");
+            else Log?.Invoke("The DNS engine is taking a while to answer after the reload.");
+        }
+        catch (Exception ex)
+        {
+            try { newp?.Kill(entireProcessTree: true); } catch { }
+            newp?.Dispose();
+            bool mine;
+            lock (gate)
+            {
+                reloading = false;
+                mine = generation == g && process == null;
+                if (mine)
+                {
+                    ready = false; Current = null;
+                    watchdog?.Dispose(); watchdog = null;
+                }
+            }
+            if (!mine) return;
+            try { RestoreWindowsDns(); } catch { }
+            DeleteTempData();
+            Log?.Invoke("The DNS engine could not be reloaded (" + ex.Message + "); Windows DNS restored.");
+            Died?.Invoke(true);
+        }
     }
 
     // Sends a real lookup to the engine; Windows DNS is only redirected once it answers, otherwise DNS would go dead.
@@ -229,6 +361,8 @@ public sealed class Engine : IDisposable
             p = process;
             process = null;
             ready = false;
+            reloading = false;
+            generation++;
             Current = null;
             watchdog?.Dispose();
             watchdog = null;
@@ -394,9 +528,10 @@ public sealed class Engine : IDisposable
     {
         Program.StartGuard();
         EnforceDns();
-        if (lockDns) AddDnsLock();
-        if (maskTcp) TcpStack.Apply(Log);
-        if (scrubHttp) HeaderProxy.Start(Log, decryptHttps, spoofGpu, blockTelemetry);
+        var o = opts;
+        if (o.LockDns) AddDnsLock();
+        if (o.MaskTcp) TcpStack.Apply(Log);
+        if (o.ScrubHttp) HeaderProxy.Start(Log, o.DecryptHttps, o.SpoofGpu, o.BlockTelemetry, o.SmartApps);
     }
 
     void Watchdog()
@@ -405,7 +540,7 @@ public sealed class Engine : IDisposable
         {
             if (!ready || process is not { HasExited: false }) return;
             try { EnforceDns(); } catch { }
-            if (scrubHttp) HeaderProxy.EnsureApplied();
+            if (opts.ScrubHttp) HeaderProxy.EnsureApplied();
         }
     }
 
@@ -421,7 +556,7 @@ public sealed class Engine : IDisposable
         TcpStack.Restore(Log);
         HeaderProxy.Stop(Log);
         RemoveDnsLock();
-        if (!File.Exists(BackupPath)) { FlushDnsCache(); return; }
+        if (!File.Exists(BackupPath)) { ResetLeftoverLoopbackDns(); FlushDnsCache(); return; }
         foreach (var line in File.ReadAllLines(BackupPath))
         {
             var parts = line.Split('\t');
@@ -434,9 +569,30 @@ public sealed class Engine : IDisposable
             RunPs(cmd);
             Log?.Invoke($"DNS for '{parts[0]}' restored.");
         }
-        File.Delete(BackupPath);
-        FlushDnsCache();
-    }
+                    File.Delete(BackupPath);
+                    ResetLeftoverLoopbackDns();
+                    FlushDnsCache();
+                }
+
+                // Safety net for a lost backup (for example a different user's temp folder): an adapter whose DNS is only this PC
+                // can't work once the engine is gone, so give it back to DHCP.
+                void ResetLeftoverLoopbackDns()
+                {
+                    if (Running) return;
+                    try
+                    {
+                        foreach (var a in NetworkInterface.GetAllNetworkInterfaces())
+                        {
+                            if (a.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                            var dns = a.GetIPProperties().DnsAddresses
+                                .Where(d => d.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).ToArray();
+                            if (dns.Length == 0 || !dns.All(IPAddress.IsLoopback)) continue;
+                            RunPs($"Set-DnsClientServerAddress -InterfaceAlias '{Q(a.Name)}' -ResetServerAddresses");
+                            Log?.Invoke($"DNS for '{a.Name}' was still pointing at this PC; reset to automatic.");
+                        }
+                    }
+                    catch { }
+                }
 
     static bool IsDhcpDns(string alias)
     {

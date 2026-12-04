@@ -136,8 +136,27 @@ Edit `Providers.cs` to add more; names come from the official
   it off, quit, after a crash (the crash guard) or on the next launch. Unlike the original scheduled task it is therefore not
   permanent. While on, it is re-applied every 30 minutes and shortly after a network change. The `--tray` logon start turns it
   on automatically. Some driver options may need the adapter to reconnect before they take effect.
+- **Smart app handling** (on by default, switch "Smart apps"): the Windows proxy is seen by every program that honours it, not
+  only browsers, and programs like the Apple TV app, games, launchers and video-call apps break when their headers or
+  certificates are touched. CipherDNS therefore looks up which program owns each proxy connection and decides per program:
+  - **Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Thorium, Arc, Internet Explorer**: fully scrubbed (headers, HTTPS decryption, spoofing);
+  - **Firefox and its forks** (LibreWolf, Waterfox, Floorp, Zen, ...): plain HTTP is scrubbed, HTTPS is left encrypted because they keep their own certificate store;
+  - **every other program, and any connection whose program can't be identified**: passed through untouched;
+  - **known streaming and call sites** (Apple TV / Music, Netflix, YouTube, Disney+, Prime Video, Max, Hulu, Peacock, Paramount+, Twitch,
+    Spotify, Plex, Crunchyroll, Tubi, Pluto, Fubo, Vimeo, Zoom, Webex, ...) are passed through even from a browser, so video keeps working.
+  With the switch off every program is scrubbed (except Firefox-family HTTPS and your exceptions). **App exceptions...** lists the programs
+  that have used the proxy and the ones running now, and lets you tick any program (or type a name) that must never be scrubbed.
+  The list is the one thing CipherDNS remembers: it is kept in `HKCU\Software\CipherDNS` (value `LeaveAlone`) and is not touched by cleanup.
+  The DNS blocklist can't tell programs apart (DNS has no idea which program asked), so it applies to everything; it blocks ad and
+  tracker domains only, not the streaming services themselves. Devices such as an Apple TV box do not use this PC's proxy or DNS.
+- **Proxy safety**: the local proxy keeps accepting connections after a transient socket error, tries IPv4 addresses before IPv6, and is
+  health-checked every few seconds; if it stops answering it is restarted, and if that fails the Windows proxy setting is removed
+  so your browser keeps working. As a last resort, Disconnect / cleanup resets any adapter left pointing only at `127.0.0.1` back to automatic DNS.
+- **Switches apply live**: every switch takes effect immediately while connected, with no disconnect or reconnect. Turning IPv6 blocking or
+  the telemetry blocklist on or off restarts the DNS engine in place (DNS lookups pause for a second or two; Windows DNS stays pointed at it);
+  the rest (DNS lock, TCP masking, HTTP/HTTPS scrubbing, spoofing, smart apps, device-ID randomizing, network tuning) change without any pause.
 - All options are on/off switches in the window (hover for the full description).
-- Nothing is stored in AppData and the last-used service is not remembered. The `--tray` logon start
+- Nothing is stored in AppData and the last-used service is not remembered (the only saved setting is the app exceptions list above). The `--tray` logon start
   always connects to Automatic (retrying a few times if the network isn't up yet).
 - Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash
   and stops any orphaned engine still holding port 53.

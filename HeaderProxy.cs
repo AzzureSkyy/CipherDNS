@@ -50,18 +50,25 @@ static class HeaderProxy
     static int expiredLogged;
     static bool spoofGpu;
     static bool obfuscateIds;
+    static bool smartApps = true;
+    static int probeFailures;
     static Action<string>? log;
     static string ourServer = "";
 
     public static bool IsRunning => listener != null;
 
-    public static void Start(Action<string>? logger, bool decryptHttps = false, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false)
+    static string ServerString(MitmCa.Authority? ca, int port) =>
+        ca != null ? $"http=127.0.0.1:{port};https=127.0.0.1:{port}" : $"http=127.0.0.1:{port}";
+
+    public static void Start(Action<string>? logger, bool decryptHttps = false, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false, bool smart = true)
     {
         lock (gate)
         {
             if (listener != null) { EnsureApplied(); return; }
             log = logger;
             spoofGpu = spoofGpuDetails;
+            smartApps = smart;
+            probeFailures = 0;
             Restore(null); // leftovers from a crashed session
             MitmCa.Authority? ca = null;
             try
@@ -99,12 +106,14 @@ static class HeaderProxy
                 }
 
                 var port = Listen(ca, spoofGpu, obfuscateDeviceIds);
-                ourServer = ca != null ? $"http=127.0.0.1:{port};https=127.0.0.1:{port}" : $"http=127.0.0.1:{port}";
+                ourServer = ServerString(ca, port);
                 WriteBackup(ca);
                 ApplySettings();
                 Identities.NewSession();
                 log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}. Each new site gets the next of {Identities.All.Count} browser identities, in a fresh random order "
                     + (ca != null ? "(HTTP and HTTPS)." : "(plain HTTP only; HTTPS untouched)."));
+                if (smartApps)
+                    log?.Invoke("Smart app handling: only web browsers are scrubbed; other apps (Apple TV, streaming, games) and known streaming sites are left alone.");
                 if (obfuscateIds)
                     log?.Invoke("Advertising IDs and device details (model, OS, screen) in readable requests are randomized to match the spoofed identity, per site.");
                 if (spoofGpu)
@@ -147,7 +156,22 @@ static class HeaderProxy
         return ((IPEndPoint)l.LocalEndpoint).Port;
     }
 
-    /// <summary>Re-applies our proxy setting if something (a VPN client, a tool) changed it.</summary>
+    /// <summary>Changes the spoofing / device-ID / smart-app modes of a running proxy; takes effect on the next request.</summary>
+    public static void SetOptions(Action<string>? logger, bool spoofGpuDetails, bool obfuscateDeviceIds, bool smart)
+    {
+        lock (gate)
+        {
+            var changed = spoofGpu != spoofGpuDetails || obfuscateIds != obfuscateDeviceIds || smartApps != smart;
+            spoofGpu = spoofGpuDetails;
+            obfuscateIds = obfuscateDeviceIds;
+            smartApps = smart;
+            if (listener == null || !changed) return;
+            static string S(bool b) => b ? "on" : "off";
+            logger?.Invoke($"Header scrubbing updated: GPU / screen / OS spoofing {S(spoofGpuDetails)}, device-ID randomizing {S(obfuscateDeviceIds)}, smart app handling {S(smart)}.");
+        }
+    }
+
+    /// <summary>Re-applies our proxy setting if something (a VPN client, a tool) changed it, and makes sure the proxy still answers.</summary>
     public static void EnsureApplied()
     {
         lock (gate)
@@ -160,7 +184,61 @@ static class HeaderProxy
                     ApplySettings();
             }
             catch { }
+            if (Probe(((IPEndPoint)listener.LocalEndpoint).Port)) { probeFailures = 0; return; }
+            // One missed answer can be a busy moment; two in a row means the proxy is stuck.
+            if (++probeFailures < 2) return;
+            probeFailures = 0;
+            Revive();
         }
+    }
+
+    // Sends a harmless request that the proxy answers itself (loopback targets are refused with 502): proves it is really serving.
+    static bool Probe(int port)
+    {
+        try
+        {
+            using var c = new TcpClient();
+            if (!c.ConnectAsync(IPAddress.Loopback, port).Wait(1500)) return false;
+            c.ReceiveTimeout = 3000;
+            c.SendTimeout = 3000;
+            var s = c.GetStream();
+            s.Write("CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"u8);
+            var buf = new byte[12];
+            var n = 0;
+            while (n < buf.Length) { var r = s.Read(buf, n, buf.Length - n); if (r == 0) break; n += r; }
+            return n == buf.Length && Encoding.ASCII.GetString(buf) == "HTTP/1.1 502";
+        }
+        catch { return false; }
+    }
+
+    // A stuck proxy would leave browsers hanging, so restart the listener; if that fails, switch the proxy off so browsing keeps working.
+    static void Revive()
+    {
+        try
+        {
+            log?.Invoke("The local header proxy stopped answering; restarting it.");
+            try { cts?.Cancel(); } catch { }
+            try { listener?.Stop(); } catch { }
+            var ca = authority;
+            var port = Listen(ca, spoofGpu, obfuscateIds);
+            ourServer = ServerString(ca, port);
+            UpdateBackupServer();
+            ApplySettings();
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke("The header proxy could not be restarted (" + ex.Message + "); it was turned off so browsing keeps working.");
+            StopListener();
+            TryRemoveCa();
+            Restore(null);
+        }
+    }
+
+    static void UpdateBackupServer()
+    {
+        if (!File.Exists(BackupPath)) return;
+        var lines = File.ReadAllLines(BackupPath).Select(l => l.StartsWith("ours=", StringComparison.Ordinal) ? "ours=" + ourServer : l);
+        File.WriteAllLines(BackupPath, lines);
     }
 
     internal static void StopListener()
@@ -255,7 +333,14 @@ static class HeaderProxy
         {
             TcpClient c;
             try { c = await l.AcceptTcpClientAsync(ct); }
-            catch { return; }
+            catch (OperationCanceledException) { return; }
+            catch (ObjectDisposedException) { return; }
+            catch
+            {
+                // A transient socket error must not end the loop: the proxy would keep accepting connections and never answer them.
+                try { await Task.Delay(50, ct); } catch { return; }
+                continue;
+            }
             _ = Task.Run(() => Handle(c, ct), ct);
         }
     }
@@ -288,6 +373,8 @@ static class HeaderProxy
             var addrs = await Dns.GetHostAddressesAsync(host, ct);
             // Refuse loopback targets so the proxy can never be pointed back at itself.
             if (addrs.Length == 0 || addrs.Any(IPAddress.IsLoopback)) return null;
+            // IPv4 first: an unroutable IPv6 address would otherwise stall the connection before IPv4 is tried.
+            addrs = [.. addrs.OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)];
             up = new TcpClient();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -333,7 +420,11 @@ static class HeaderProxy
                 path = uri.PathAndQuery;
             }
 
-            if (isConnect && authority is { } ca && !NeverDecrypt(host))
+            var proc = AppRules.ClientProcess(client.Client.RemoteEndPoint as IPEndPoint, (client.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0);
+            var handling = AppRules.Decide(proc, host, smartApps);
+            AppRules.Note(proc, handling, log);
+
+            if (isConnect && authority is { } ca && handling == Handling.Full && !NeverDecrypt(host))
             {
                 if (ca.Usable)
                 {
@@ -348,10 +439,12 @@ static class HeaderProxy
             if (upstream == null) { await Reply(cs, 502, "Bad Gateway"); return; }
             var us = upstream.GetStream();
             var extra = head.Total - head.End - 4;
-            var page = !isConnect && spoofGpu && PageInjector.IsPageRequest(lines.Skip(1));
+            var page = !isConnect && spoofGpu && handling != Handling.Passthrough && PageInjector.IsPageRequest(lines.Skip(1));
 
             if (isConnect)
                 await cs.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
+            else if (handling == Handling.Passthrough)
+                await us.WriteAsync(Forward(method, path, first[2], lines.Skip(1)), ct);
             else
                 await us.WriteAsync(Scrub(method, path, first[2], lines.Skip(1), host, port, 80, page), ct);
             if (extra > 0) await us.WriteAsync(head.Buf.AsMemory(head.End + 4, extra), ct);
@@ -426,6 +519,25 @@ static class HeaderProxy
         }, CancellationToken.None);
         if (inject is { } i) await PageInjector.Respond(upstream, client, i.Method, i.Host, ct);
         else await upstream.CopyToAsync(client, ct);
+    }
+
+    // Used for programs that are left alone: the request is forwarded with its own headers, only the proxy-specific parts change.
+    static byte[] Forward(string method, string path, string version, IEnumerable<string> headerLines)
+    {
+        var sb = new StringBuilder();
+        sb.Append(method).Append(' ').Append(path).Append(' ').Append(version).Append("\r\n");
+        var upgrade = false;
+        foreach (var line in headerLines)
+        {
+            var colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            var name = line[..colon].Trim();
+            if (name.Equals("Upgrade", StringComparison.OrdinalIgnoreCase)) upgrade = true;
+            if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase)) continue;
+            sb.Append(line).Append("\r\n");
+        }
+        sb.Append(upgrade ? "Connection: Upgrade\r\n" : "Connection: close\r\n").Append("\r\n");
+        return Encoding.Latin1.GetBytes(sb.ToString());
     }
 
     static byte[] Scrub(string method, string path, string version, IEnumerable<string> headerLines, string host, int port, int defaultPort, bool page = false)
