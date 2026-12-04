@@ -59,6 +59,9 @@ static class AppRules
 
     public static bool IsBrowser(string name) => TrustingBrowsers.Contains(name) || OtherBrowsers.Contains(name);
 
+    /// <summary>Windows proxy bypass entries for the streaming services (the domain and its subdomains).</summary>
+    public static string BypassList { get; } = string.Join(";", StreamingSuffixes.SelectMany(s => new[] { s, "*." + s }));
+
     public static bool IsStreamingHost(string host)
     {
         var h = host.ToLowerInvariant().TrimEnd('.');

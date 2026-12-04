@@ -148,7 +148,12 @@ Edit `Providers.cs` to add more; names come from the official
   that have used the proxy and the ones running now, and lets you tick any program (or type a name) that must never be scrubbed.
   The list is the one thing CipherDNS remembers: it is kept in `HKCU\Software\CipherDNS` (value `LeaveAlone`) and is not touched by cleanup.
   The DNS blocklist can't tell programs apart (DNS has no idea which program asked), so it applies to everything; it blocks ad and
-  tracker domains only, not the streaming services themselves. Devices such as an Apple TV box do not use this PC's proxy or DNS.
+  tracker domains only, not the streaming services themselves.
+  **Microsoft Store apps** (such as the Apple TV app) run in a sandbox that Windows stops from reaching a proxy on `127.0.0.1`, so with
+  the proxy on they would not connect at all. In smart mode the streaming domains are therefore added to the Windows proxy bypass list
+  (those apps and browsers connect to them directly), and installed streaming Store apps (Apple TV, iCloud, Netflix, Spotify, Disney+, Prime Video,
+  Crunchyroll, ...) get a temporary loopback exemption (`CheckNetIsolation`) so any other connection they make reaches the proxy and is passed
+  through. Only exemptions CipherDNS added are removed again, on Disconnect, quit or crash cleanup.
 - **Proxy safety**: the local proxy keeps accepting connections after a transient socket error, tries IPv4 addresses before IPv6, and is
   health-checked every few seconds; if it stops answering it is restarted, and if that fails the Windows proxy setting is removed
   so your browser keeps working. As a last resort, Disconnect / cleanup resets any adapter left pointing only at `127.0.0.1` back to automatic DNS.

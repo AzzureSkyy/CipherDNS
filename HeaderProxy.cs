@@ -19,8 +19,11 @@ namespace CipherDNS;
 static class HeaderProxy
 {
     const string SettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-    const string Bypass = "<local>;localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;" +
+    const string BaseBypass = "<local>;localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;" +
                           "172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*";
+
+    // In smart mode streaming services skip the proxy entirely, so apps that must not be touched connect directly.
+    static string CurrentBypass => smartApps ? BaseBypass + ";" + AppRules.BypassList : BaseBypass;
 
     static readonly string BackupPath = Path.Combine(Path.GetTempPath(), "CipherDNS", "proxy-backup.txt");
     static readonly HashSet<string> Drop = new(StringComparer.OrdinalIgnoreCase)
@@ -109,6 +112,7 @@ static class HeaderProxy
                 ourServer = ServerString(ca, port);
                 WriteBackup(ca);
                 ApplySettings();
+                if (smartApps) StoreApps.Apply(log);
                 Identities.NewSession();
                 log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}. Each new site gets the next of {Identities.All.Count} browser identities, in a fresh random order "
                     + (ca != null ? "(HTTP and HTTPS)." : "(plain HTTP only; HTTPS untouched)."));
@@ -162,10 +166,16 @@ static class HeaderProxy
         lock (gate)
         {
             var changed = spoofGpu != spoofGpuDetails || obfuscateIds != obfuscateDeviceIds || smartApps != smart;
+            var smartChanged = smartApps != smart;
             spoofGpu = spoofGpuDetails;
             obfuscateIds = obfuscateDeviceIds;
             smartApps = smart;
             if (listener == null || !changed) return;
+            if (smartChanged)
+            {
+                try { ApplySettings(); } catch { }
+                if (smart) StoreApps.Apply(logger); else StoreApps.Remove();
+            }
             static string S(bool b) => b ? "on" : "off";
             logger?.Invoke($"Header scrubbing updated: GPU / screen / OS spoofing {S(spoofGpuDetails)}, device-ID randomizing {S(obfuscateDeviceIds)}, smart app handling {S(smart)}.");
         }
@@ -180,7 +190,8 @@ static class HeaderProxy
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(SettingsKey);
-                if (key?.GetValue("ProxyServer") as string != ourServer || key?.GetValue("ProxyEnable") is not 1)
+                if (key?.GetValue("ProxyServer") as string != ourServer || key?.GetValue("ProxyEnable") is not 1
+                    || key?.GetValue("ProxyOverride") as string != CurrentBypass)
                     ApplySettings();
             }
             catch { }
@@ -274,13 +285,14 @@ static class HeaderProxy
     {
         using var key = Registry.CurrentUser.CreateSubKey(SettingsKey);
         key.SetValue("ProxyServer", ourServer, RegistryValueKind.String);
-        key.SetValue("ProxyOverride", Bypass, RegistryValueKind.String);
+        key.SetValue("ProxyOverride", CurrentBypass, RegistryValueKind.String);
         key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
         NotifyChanged();
     }
 
     static void Restore(Action<string>? logger)
     {
+        StoreApps.Remove();
         if (!File.Exists(BackupPath)) return;
         try
         {
