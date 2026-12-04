@@ -20,18 +20,20 @@ sealed class AppRulesForm : Form
         BackColor = Theme.Back;
         ForeColor = Theme.Text;
         Font = new Font("Segoe UI", 9.5f);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = MinimizeBox = false;
         ShowInTaskbar = false;
+        ShowIcon = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(560, 520);
+        ClientSize = new Size(600, 560);
+        MinimumSize = new Size(480, 420);
 
         var intro = new Label
         {
             Text = "Tick the programs that must never be scrubbed: header changes, HTTPS decryption and GPU / screen / OS spoofing are skipped " +
                    "for them. Use this for an app that stops working (for example a streaming or video-call app). Programs that don't use the " +
                    "Windows proxy aren't affected either way. Changes apply immediately.",
-            AutoSize = true, MaximumSize = new Size(530, 0), ForeColor = Theme.Muted, Margin = new Padding(0, 0, 0, 10),
+            AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(0, 0, 0, 10),
         };
 
         programs.Columns.Add("Program", 230);
@@ -60,6 +62,9 @@ sealed class AppRulesForm : Form
         buttons.Controls.AddRange([cancel, ok]);
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(15) };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        // The text wraps to the dialog's real width (at any DPI), and the rows below it size to their content so OK is never cut off.
+        layout.SizeChanged += (_, _) => intro.MaximumSize = new Size(Math.Max(100, layout.ClientSize.Width - layout.Padding.Horizontal), 0);
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
