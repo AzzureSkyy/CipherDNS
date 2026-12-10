@@ -436,13 +436,32 @@ public sealed class MainForm : Form
             retryTimer.Stop();
             tuneTimer.Stop();
             netChangeTimer.Stop();
+            // Windows gives us only a few seconds at shutdown / restart. The proxy setting is a registry write, so undo it first:
+            // if we are cut short, the PC never boots with Windows pointed at a proxy that no longer exists.
+            var shuttingDown = e.CloseReason == CloseReason.WindowsShutDown;
+            if (shuttingDown) ShutdownBlock.Begin(Handle, "Restoring network and proxy settings...");
+            try { HeaderProxy.Stop(null); } catch { }
             // Put the network settings back before leaving (nothing is left tuned once the app is closed).
             try { tuneChain.Wait(60_000); NetTune.Restore(null); } catch { }
             try { engineChain.Wait(20_000); } catch { }
             vpnTimer.Stop();
             engine.Dispose();
             tray.Visible = false;
+            if (shuttingDown) ShutdownBlock.End(Handle);
             base.OnFormClosing(e);
         }
+    }
+
+    // Shows a reason on the "this app is preventing shutdown" screen instead of a blank entry while the clean-up runs.
+    static class ShutdownBlock
+    {
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool ShutdownBlockReasonCreate(IntPtr hWnd, string reason);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool ShutdownBlockReasonDestroy(IntPtr hWnd);
+
+        public static void Begin(IntPtr hwnd, string reason) { try { ShutdownBlockReasonCreate(hwnd, reason); } catch { } }
+        public static void End(IntPtr hwnd) { try { ShutdownBlockReasonDestroy(hwnd); } catch { } }
     }
 

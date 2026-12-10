@@ -5,12 +5,12 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 (ISC licence) and lets you pick a DNSCrypt service from a list.
 
 ## Download
-**[Get the Windows installer: CipherDNS-Setup-1.1.0.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
+**[Get the Windows installer: CipherDNS-Setup-1.1.1.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
 
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.0: `77BA853EB22698F1CA962F940EC96828C6EB08894A31BAA9D88FDAAA67677D7D`.
+SHA-256 of 1.1.1: `7BD8A92450D393DFC748AE5CFE5137C30EADD00271F5A893630026E8A9062854`.
 
 ## Services
 | Service | Type |
@@ -54,8 +54,12 @@ Edit `Providers.cs` to add more; names come from the official
   different identities.
   It also removes Client Hints (`Sec-CH-*`, `Device-Memory`, ...), `Via`, `Forwarded`, `X-Forwarded-For`,
   `X-Real-IP`, `From` and any cross-site `Referer`. LAN and loopback addresses bypass it. Your previous proxy
-  settings are saved in `%TEMP%` and restored on disconnect/quit, or on the next launch after a crash; if another
-  proxy or PAC script is already configured, scrubbing is skipped rather than overriding it.
+  settings are saved in the registry (`HKCU\Software\CipherDNS\ProxyBackup`) and restored on disconnect/quit, or on the
+  next launch after a crash. Because Windows can end the app before it finishes cleaning up at shutdown/restart, a one-shot
+  `RunOnce` entry (`%LOCALAPPDATA%\CipherDNS\restore-proxy.cmd`, no elevation needed) puts the proxy back at the next
+  logon if it still points at that session's port, and the app itself switches off any dead `127.0.0.1` proxy of its own it
+  finds at start-up even when the backup is gone. If another proxy or PAC script is configured, scrubbing is skipped rather
+  than overriding it.
 - **HTTPS scrubbing** (switch "Also scrub HTTPS"; on by default only if the installer's root certificate is installed,
   otherwise off): HTTPS headers are encrypted end to end, so scrubbing them means decrypting locally.
   - **Installer certificate** (optional installer task): the installer generates a **local root certificate on your PC**
@@ -161,10 +165,12 @@ Edit `Providers.cs` to add more; names come from the official
   the telemetry blocklist on or off restarts the DNS engine in place (DNS lookups pause for a second or two; Windows DNS stays pointed at it);
   the rest (DNS lock, TCP masking, HTTP/HTTPS scrubbing, spoofing, smart apps, device-ID randomizing, network tuning) change without any pause.
 - All options are on/off switches in the window (hover for the full description).
-- Nothing is stored in AppData and the last-used service is not remembered (the only saved setting is the app exceptions list above). The `--tray` logon start
+- Nothing is stored in AppData and the last-used service is not remembered (the only saved settings are the app exceptions list above and,
+  while the header proxy is on, the proxy backup / logon safety net described there). The `--tray` logon start
   always connects to Automatic (retrying a few times if the network isn't up yet).
-- Closing the window keeps it running in the tray. On start-up it restores DNS left over from a crash
-  and stops any orphaned engine still holding port 53.
+- Closing the window keeps it running in the tray. On start-up it restores DNS and proxy settings left over from a crash
+  and stops any orphaned engine still holding port 53. At Windows shutdown / restart the proxy setting is undone first (it is
+  an instant registry change) and Windows is told why the app needs a moment, so the slower DNS / tuning restores can finish.
 - **Crash guard**: while connected, a tiny separate `CipherDNS.exe --guard <pid>` process waits for the app. If the app is
   killed or crashes, the guard restores DNS, the proxy and TCP settings within a few seconds, so the internet never stays
   broken. (A normal quit restores everything itself; a newly started copy repairs leftovers on launch.) Every DNS-cache flush

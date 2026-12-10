@@ -14,18 +14,26 @@ namespace CipherDNS;
 /// Plain HTTP is always scrubbed. HTTPS is scrubbed only when the user opts in to the session-only local certificate
 /// (see <see cref="MitmCa"/>); otherwise it is tunnelled untouched. Banks, password managers, update services and
 /// anything that rejects the local certificate are never decrypted.
-/// The previous per-user proxy settings are kept in %TEMP% and restored on disconnect, or on next launch after a crash.
+/// The previous per-user proxy settings are kept in the registry (HKCU\Software\CipherDNS) and restored on disconnect, on the
+/// next launch after a crash, or by a one-shot logon script if Windows was shut down before the app could clean up.
 /// </summary>
 static class HeaderProxy
 {
     const string SettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    const string BackupKey = @"Software\CipherDNS\ProxyBackup";
+    const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+    const string RunOnceName = "CipherDNS-ProxyRestore";
     const string BaseBypass = "<local>;localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;" +
                           "172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;169.254.*";
 
     // In smart mode streaming services skip the proxy entirely, so apps that must not be touched connect directly.
     static string CurrentBypass => smartApps ? BaseBypass + ";" + AppRules.BypassList : BaseBypass;
 
-    static readonly string BackupPath = Path.Combine(Path.GetTempPath(), "CipherDNS", "proxy-backup.txt");
+    static readonly string LegacyBackupPath = Path.Combine(Path.GetTempPath(), "CipherDNS", "proxy-backup.txt");
+    static readonly string RestoreScriptPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CipherDNS", "restore-proxy.cmd");
+    static readonly System.Text.RegularExpressions.Regex OurServerPattern =
+        new(@"^http=127\.0\.0\.1:(\d{1,5})(?:;https=127\.0\.0\.1:\1)?$", System.Text.RegularExpressions.RegexOptions.Compiled);
     static readonly HashSet<string> Drop = new(StringComparer.OrdinalIgnoreCase)
     {
         "Via", "Forwarded", "From", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "X-Client-IP",
@@ -72,7 +80,7 @@ static class HeaderProxy
             spoofGpu = spoofGpuDetails;
             smartApps = smart;
             probeFailures = 0;
-            Restore(null); // leftovers from a crashed session
+            Restore(log); // leftovers from a crashed session or a shutdown that cut the clean-up short
             MitmCa.Authority? ca = null;
             try
             {
@@ -138,10 +146,10 @@ static class HeaderProxy
     {
         lock (gate)
         {
-            var was = listener != null || File.Exists(BackupPath);
+            var was = listener != null || HasBackup();
             StopListener();
-            Restore(null);
-            if (was) logger?.Invoke("System proxy settings restored" + (authority == null ? "." : "."));
+            Restore(logger);
+            if (was) logger?.Invoke("System proxy settings restored.");
         }
     }
 
@@ -247,9 +255,14 @@ static class HeaderProxy
 
     static void UpdateBackupServer()
     {
-        if (!File.Exists(BackupPath)) return;
-        var lines = File.ReadAllLines(BackupPath).Select(l => l.StartsWith("ours=", StringComparison.Ordinal) ? "ours=" + ourServer : l);
-        File.WriteAllLines(BackupPath, lines);
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(BackupKey, writable: true);
+            if (key == null) return;
+            key.SetValue("ours", ourServer, RegistryValueKind.String);
+            WriteRestoreScript(ReadBackup(key)!);
+        }
+        catch { }
     }
 
     internal static void StopListener()
@@ -269,16 +282,93 @@ static class HeaderProxy
         try { MitmCa.RemoveAll(); } catch { }
     }
 
+    static bool HasBackup()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(BackupKey);
+        return key != null || File.Exists(LegacyBackupPath);
+    }
+
     static void WriteBackup(MitmCa.Authority? ca)
     {
         using var key = Registry.CurrentUser.OpenSubKey(SettingsKey);
-        var lines = new List<string> { "ours=" + ourServer };
-        if (ca != null) lines.Add("ca=" + ca.LeafKeyName);
-        if (key?.GetValue("ProxyEnable") is int en) lines.Add("enable=" + en);
-        if (key?.GetValue("ProxyServer") is string sv) lines.Add("server=" + sv);
-        if (key?.GetValue("ProxyOverride") is string ov) lines.Add("override=" + ov);
-        Directory.CreateDirectory(Path.GetDirectoryName(BackupPath)!);
-        File.WriteAllLines(BackupPath, lines);
+        using var backup = Registry.CurrentUser.CreateSubKey(BackupKey);
+        foreach (var name in backup.GetValueNames()) backup.DeleteValue(name, false);
+        backup.SetValue("ours", ourServer, RegistryValueKind.String);
+        if (ca != null) backup.SetValue("ca", ca.LeafKeyName, RegistryValueKind.String);
+        if (key?.GetValue("ProxyEnable") is int en) backup.SetValue("enable", en, RegistryValueKind.DWord);
+        if (key?.GetValue("ProxyServer") is string sv) backup.SetValue("server", sv, RegistryValueKind.String);
+        if (key?.GetValue("ProxyOverride") is string ov) backup.SetValue("override", ov, RegistryValueKind.String);
+        WriteRestoreScript(ReadBackup(backup)!);
+    }
+
+    // Reads the saved settings from the registry, or from the %TEMP% file older versions used (then removes that file).
+    static Dictionary<string, string>? ReadBackup(RegistryKey? key)
+    {
+        if (key != null)
+        {
+            var d = new Dictionary<string, string>();
+            foreach (var name in key.GetValueNames())
+                if (key.GetValue(name)?.ToString() is { } v) d[name] = v;
+            return d.ContainsKey("ours") ? d : null;
+        }
+        if (!File.Exists(LegacyBackupPath)) return null;
+        try
+        {
+            var d = File.ReadAllLines(LegacyBackupPath).Select(l => l.Split('=', 2)).Where(p => p.Length == 2)
+                .ToDictionary(p => p[0], p => p[1]);
+            File.Delete(LegacyBackupPath);
+            return d.ContainsKey("ours") ? d : null;
+        }
+        catch { return null; }
+    }
+
+    // Windows may end the process before the clean-up runs (restart, shutdown, power loss). A RunOnce entry then puts the proxy
+    // back at the next logon, but only if the registry still names *this* session's port, so a copy that started in the meantime is
+    // left alone. It needs no elevation and no CipherDNS binary, so it runs even if the app is no longer installed or auto-started.
+    static void WriteRestoreScript(Dictionary<string, string> b)
+    {
+        try
+        {
+            var port = OurServerPattern.Match(b["ours"]).Groups[1].Value;
+            var enable = int.TryParse(b.GetValueOrDefault("enable"), out var en) ? en : 0;
+            var lines = new List<string>
+            {
+                "@echo off",
+                "rem CipherDNS: puts the Windows proxy back if the app could not do it before the last shutdown. Safe to delete.",
+                "set \"K=HKCU\\" + SettingsKey + "\"",
+                $"reg query \"%K%\" /v ProxyServer 2>nul | find \"127.0.0.1:{port}\" >nul || goto done",
+                $"reg add \"%K%\" /v ProxyEnable /t REG_DWORD /d {enable} /f >nul",
+                b.TryGetValue("server", out var sv) ? $"reg add \"%K%\" /v ProxyServer /t REG_SZ /d \"{Cmd(sv)}\" /f >nul" : "reg delete \"%K%\" /v ProxyServer /f >nul 2>&1",
+                b.TryGetValue("override", out var ov) ? $"reg add \"%K%\" /v ProxyOverride /t REG_SZ /d \"{Cmd(ov)}\" /f >nul" : "reg delete \"%K%\" /v ProxyOverride /f >nul 2>&1",
+                "reg delete \"HKCU\\" + BackupKey + "\" /f >nul 2>&1",
+                ":done",
+                "(goto) 2>nul & del \"%~f0\"",
+            };
+            Directory.CreateDirectory(Path.GetDirectoryName(RestoreScriptPath)!);
+            File.WriteAllLines(RestoreScriptPath, lines, Encoding.ASCII);
+            using var run = Registry.CurrentUser.CreateSubKey(RunOnceKey);
+            run.SetValue(RunOnceName, $"\"{RestoreScriptPath}\"", RegistryValueKind.String);
+        }
+        catch (Exception ex) { log?.Invoke("Could not register the logon safety net for the proxy setting: " + ex.Message); }
+
+        static string Cmd(string s) => s.Replace("%", "%%").Replace("\"", "");
+    }
+
+    static void RemoveRestoreScript()
+    {
+        try
+        {
+            using var run = Registry.CurrentUser.OpenSubKey(RunOnceKey, writable: true);
+            run?.DeleteValue(RunOnceName, false);
+        }
+        catch { }
+        try
+        {
+            if (File.Exists(RestoreScriptPath)) File.Delete(RestoreScriptPath);
+            var dir = Path.GetDirectoryName(RestoreScriptPath)!;
+            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+        }
+        catch { }
     }
 
     static void ApplySettings()
@@ -293,30 +383,56 @@ static class HeaderProxy
     static void Restore(Action<string>? logger)
     {
         StoreApps.Remove();
-        if (!File.Exists(BackupPath)) return;
         try
         {
-            var b = File.ReadAllLines(BackupPath).Select(l => l.Split('=', 2)).Where(p => p.Length == 2)
-                .ToDictionary(p => p[0], p => p[1]);
-            if (b.TryGetValue("ca", out var leafKeyName))
-            {
-                TryRemoveCa();
-                MitmCa.DeleteKey(leafKeyName);
-            }
+            Dictionary<string, string>? b;
+            using (var backup = Registry.CurrentUser.OpenSubKey(BackupKey)) b = ReadBackup(backup);
             using var key = Registry.CurrentUser.CreateSubKey(SettingsKey);
-            // Don't clobber a proxy the user configured after us.
-            if (key.GetValue("ProxyServer") as string == b.GetValueOrDefault("ours"))
+            var current = key.GetValue("ProxyServer") as string;
+            if (b != null)
             {
-                key.SetValue("ProxyEnable", int.TryParse(b.GetValueOrDefault("enable"), out var en) ? en : 0, RegistryValueKind.DWord);
-                if (b.TryGetValue("server", out var sv)) key.SetValue("ProxyServer", sv, RegistryValueKind.String);
-                else key.DeleteValue("ProxyServer", false);
-                if (b.TryGetValue("override", out var ov)) key.SetValue("ProxyOverride", ov, RegistryValueKind.String);
-                else key.DeleteValue("ProxyOverride", false);
-                NotifyChanged();
+                if (b.TryGetValue("ca", out var leafKeyName))
+                {
+                    TryRemoveCa();
+                    MitmCa.DeleteKey(leafKeyName);
+                }
+                // Don't clobber a proxy the user configured after us.
+                if (current == b.GetValueOrDefault("ours"))
+                {
+                    key.SetValue("ProxyEnable", int.TryParse(b.GetValueOrDefault("enable"), out var en) ? en : 0, RegistryValueKind.DWord);
+                    if (b.TryGetValue("server", out var sv)) key.SetValue("ProxyServer", sv, RegistryValueKind.String);
+                    else key.DeleteValue("ProxyServer", false);
+                    if (b.TryGetValue("override", out var ov)) key.SetValue("ProxyOverride", ov, RegistryValueKind.String);
+                    else key.DeleteValue("ProxyOverride", false);
+                    NotifyChanged();
+                }
+                Registry.CurrentUser.DeleteSubKeyTree(BackupKey, false);
             }
-            File.Delete(BackupPath);
+            else if (IsStaleOurs(current))
+            {
+                // The backup is gone (cleaned temp folder, different user profile) but Windows still names a port of ours that
+                // nobody answers on: nothing could reach the internet through it, so switch the proxy off and drop the address.
+                var wasOn = key.GetValue("ProxyEnable") is 1;
+                key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                key.DeleteValue("ProxyServer", false);
+                if ((key.GetValue("ProxyOverride") as string)?.StartsWith(BaseBypass, StringComparison.Ordinal) == true)
+                    key.DeleteValue("ProxyOverride", false);
+                NotifyChanged();
+                if (wasOn) logger?.Invoke("A stale proxy setting left by an earlier CipherDNS session was found and switched off.");
+            }
         }
         catch (Exception ex) { logger?.Invoke("Could not restore proxy settings: " + ex.Message); }
+        RemoveRestoreScript();
+    }
+
+    // Our own server string (loopback, random port, same port for http and https) with nothing of ours listening there.
+    static bool IsStaleOurs(string? server)
+    {
+        if (server == null) return false;
+        var m = OurServerPattern.Match(server);
+        if (!m.Success || !int.TryParse(m.Groups[1].Value, out var port)) return false;
+        if (listener != null && ((IPEndPoint)listener.LocalEndpoint).Port == port) return false;
+        return !Probe(port);
     }
 
     [DllImport("wininet.dll", SetLastError = true)]

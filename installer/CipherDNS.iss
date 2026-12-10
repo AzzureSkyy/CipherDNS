@@ -52,6 +52,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Check: WantDeskto
 Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\Certificates"; ValueType: dword; ValueName: "ImportEnterpriseRoots"; ValueData: 1; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: WantFirefoxPolicy
 ; The app-exceptions list the user builds inside CipherDNS; removed on uninstall (upgrades keep it).
 Root: HKCU; Subkey: "Software\CipherDNS"; Flags: uninsdeletekey dontcreatekey
+; The one-shot proxy-restore safety net; --cleanup normally removes it, this is a fallback.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueType: none; ValueName: "CipherDNS-ProxyRestore"; Flags: uninsdeletevalue dontcreatekey
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\CipherDNS"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Parameters: "--enable-startup"; Flags: runhidden; Check: WantStartup; StatusMsg: "Setting up start at sign-in..."
