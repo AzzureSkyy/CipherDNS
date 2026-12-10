@@ -38,6 +38,9 @@ static class Gpus
         }
     }
 
+    /// <summary>Drops the GPU a site was given, so its next page load gets one matching its new identity.</summary>
+    internal static void Forget(string siteKey) => bySite.TryRemove(siteKey, out _);
+
     /// <summary>The GPU for a site: a model matching the OS of the identity that site sees, next in that OS's shuffled sequence.</summary>
     public static Gpu ForHost(string host)
     {

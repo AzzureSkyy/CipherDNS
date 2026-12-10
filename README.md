@@ -1,16 +1,16 @@
-# CipherDNS
+﻿# CipherDNS
 
 Personal Windows tray app for encrypted DNS using the DNSCrypt protocol.
 It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy) engine
 (ISC licence) and lets you pick a DNSCrypt service from a list.
 
 ## Download
-**[Get the Windows installer: CipherDNS-Setup-1.1.1.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
+**[Get the Windows installer: CipherDNS-Setup-1.1.2.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
 
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.1: `7BD8A92450D393DFC748AE5CFE5137C30EADD00271F5A893630026E8A9062854`.
+SHA-256 of 1.1.2: `C3B6DE7EB1D2481DE68A3BA2DB2A4F461203B6247E2F493E6FFD69CF2573E598`.
 
 ## Services
 | Service | Type |
@@ -49,9 +49,11 @@ Edit `Providers.cs` to add more; names come from the official
   iOS; Chrome / Firefox / Samsung Internet / Edge / Opera on Android; never your real Windows, and no Linux or ChromeOS;
   iOS and Android identities are phones, so sites may serve their mobile layout; English variants only so sites keep working). They are dealt as a **shuffled
   sequence**: each new site gets the next identity, all 25 are used once before any repeats, and the order is reshuffled
-  from a cryptographic random generator each round (and at every connect). A site keeps its identity for the whole
-  session, because changing it between requests breaks logins; different sites (including third-party CDNs) can see
-  different identities.
+  from a cryptographic random generator each round (and at every connect). A site keeps its identity while you are
+  using it, because changing it between requests breaks logins; once a site has had no requests for **30 minutes**, its
+  next visit is dealt a fresh identity (with a matching GPU and screen), so a PC that stays connected for days does not
+  show the same device to the same site forever. **New identities** (button and tray menu) re-deals every site at once.
+  Different sites (including third-party CDNs) can see different identities.
   It also removes Client Hints (`Sec-CH-*`, `Device-Memory`, ...), `Via`, `Forwarded`, `X-Forwarded-For`,
   `X-Real-IP`, `From` and any cross-site `Referer`. LAN and loopback addresses bypass it. Your previous proxy
   settings are saved in the registry (`HKCU\Software\CipherDNS\ProxyBackup`) and restored on disconnect/quit, or on the
@@ -106,7 +108,7 @@ Edit `Providers.cs` to add more; names come from the official
     with the headers; `navigator.userAgentData` is hidden.
   Each one is handed out as a **shuffled sequence** per OS: each new site gets the next entry for the OS of its identity,
   every entry is used once before any repeats, and the order is reshuffled from a cryptographic random generator each
-  round. A site keeps its values for the whole session so nothing looks broken. The script is allowed through a page's Content-Security-Policy by adding its
+  round. A site keeps its values while it is in use (changing them between page loads would look broken) and gets new ones after 30 idle minutes, in step with its identity. The script is allowed through a page's Content-Security-Policy by adding its
   own hash (other rules are untouched), makes the patched functions look native, and removes itself after running.
   Limits: only the reported names and values change (texture limits, extension lists, window size, media queries and
   touch events still describe the real device); dedicated

@@ -37,6 +37,9 @@ static class Displays
         }
     }
 
+    /// <summary>Drops the screen a site was given, so its next page load gets one matching its new identity.</summary>
+    internal static void Forget(string siteKey) => bySite.TryRemove(siteKey, out _);
+
     /// <summary>The screen for a site: one that matches the OS of the identity that site sees, next in that OS's shuffled sequence.</summary>
     public static Display ForHost(string host)
     {

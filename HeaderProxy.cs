@@ -122,7 +122,8 @@ static class HeaderProxy
                 ApplySettings();
                 if (smartApps) StoreApps.Apply(log);
                 Identities.NewSession();
-                log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}. Each new site gets the next of {Identities.All.Count} browser identities, in a fresh random order "
+                log?.Invoke($"Header scrubbing on via 127.0.0.1:{port}. Each new site gets the next of {Identities.All.Count} browser identities, in a fresh random order; "
+                    + $"a site idle for {Identities.IdleTimeout.TotalMinutes:0} minutes gets a new one on its next visit "
                     + (ca != null ? "(HTTP and HTTPS)." : "(plain HTTP only; HTTPS untouched)."));
                 if (smartApps)
                     log?.Invoke("Smart app handling: only web browsers are scrubbed; other apps (Apple TV, streaming, games) and known streaming sites are left alone.");

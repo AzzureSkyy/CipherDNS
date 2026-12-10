@@ -21,6 +21,7 @@ public sealed class MainForm : Form
     readonly Button connect = Theme.MakeButton("Connect", primary: true);
     readonly Button disconnect = Theme.MakeButton("Disconnect");
     readonly Button test = Theme.MakeButton("Test");
+    readonly Button newIdentities = Theme.MakeButton("New identities");
     readonly Button appRules = Theme.MakeButton("App exceptions...");
     static ToggleSwitch Sw(string text, bool on) => new() { Text = text, Checked = on };
     readonly ToggleSwitch blockIpv6 = Sw("Block IPv6 lookups (AAAA)", true);
@@ -76,7 +77,7 @@ public sealed class MainForm : Form
         list.ColumnWidthChanging += (_, e) => { e.Cancel = true; e.NewWidth = list.Columns[e.ColumnIndex].Width; };
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 14, 0, 10) };
-        buttons.Controls.AddRange([connect, disconnect, test, appRules]);
+        buttons.Controls.AddRange([connect, disconnect, test, newIdentities, appRules]);
 
         // Two columns of on/off switches; labels that don't fit are cut short and shown in full as a tooltip.
         var switches = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 14), BackColor = Theme.Back };
@@ -128,6 +129,9 @@ public sealed class MainForm : Form
         connect.Click += (_, _) => Connect();
         disconnect.Click += (_, _) => Disconnect();
         test.Click += async (_, _) => Append(await Engine.TestAsync());
+        tips.SetToolTip(newIdentities, "Deals every site a fresh browser identity (device, GPU and screen) on its next page load. " +
+            $"This also happens by itself for any site you have not used for {Identities.IdleTimeout.TotalMinutes:0} minutes. May sign you out of some sites.");
+        newIdentities.Click += (_, _) => RotateIdentities();
 
         var logLabel = new Label { Text = "ACTIVITY", AutoSize = true, ForeColor = Theme.Muted, Font = new Font("Segoe UI Semibold", 8.5f), Margin = new Padding(0, 0, 0, 4) };
 
@@ -158,6 +162,7 @@ public sealed class MainForm : Form
 
         var menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
         menu.Items.Add("Open", null, (_, _) => ShowWindow());
+        menu.Items.Add("New identities", null, (_, _) => RotateIdentities());
         menu.Items.Add("Disconnect", null, (_, _) => Disconnect());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit (restore DNS)", null, (_, _) => { quitting = true; Close(); });
@@ -391,6 +396,17 @@ public sealed class MainForm : Form
             engine.Stop();
             Append("Disconnected; Windows DNS restored.");
             UpdateStatus();
+        }
+
+        void RotateIdentities()
+        {
+            if (!HeaderProxy.IsRunning)
+            {
+                Append("Browser identities are only used while connected with HTTP header scrubbing on.");
+                return;
+            }
+            Identities.NewSession();
+            Append($"New identities: every site gets the next of {Identities.All.Count} browser identities on its next page load, in a fresh random order.");
         }
 
         void UpdateStatus()

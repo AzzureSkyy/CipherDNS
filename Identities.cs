@@ -48,16 +48,27 @@ sealed class ShuffleDeck(int size)
 /// <summary>
 /// 25 self-consistent browser identities (UA + Accept-Language), dealt one after the other from a shuffled
 /// sequence: every identity is used once before any repeats, and the order is reshuffled from a cryptographic RNG each
-/// round. Each new site gets the next identity and keeps it for the whole session, because changing it between requests
-/// to the same site breaks logins and looks like a bot. A new connection session starts a new random sequence.
+/// round. Each new site gets the next identity and keeps it while you are using that site, because changing it between
+/// requests to the same site breaks logins and looks like a bot. Once a site has been idle for <see cref="IdleTimeout"/>
+/// its next visit is dealt a fresh identity (and matching GPU and screen), so the same site does not show the same device
+/// for days on a machine that stays connected. A new connection session, or "New identities", starts a new random sequence.
 /// Only macOS, iOS and Android are used (never Windows, Linux or ChromeOS). iOS and Android identities are phones, so
 /// sites may switch to their mobile layouts.
 /// </summary>
 static class Identities
 {
+    /// <summary>How long a site can go without a request before its next visit gets a new identity.</summary>
+    public static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(30);
+
+    sealed class SiteIdentity(Identity id, long seen)
+    {
+        public readonly Identity Id = id;
+        public long Seen = seen;
+    }
+
     public static IReadOnlyList<Identity> All { get; } = Build();
     static readonly object gate = new();
-    static readonly ConcurrentDictionary<string, Identity> bySite = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, SiteIdentity> bySite = new(StringComparer.OrdinalIgnoreCase);
     static ShuffleDeck deck = new(All.Count);
 
     public static void NewSession()
@@ -75,12 +86,31 @@ static class Identities
     public static Identity ForHost(string host)
     {
         var key = Gpus.SiteKey(host);
-        if (bySite.TryGetValue(key, out var known)) return known;
+        var now = Environment.TickCount64;
+        if (bySite.TryGetValue(key, out var known) && Touch(known, now)) return known.Id;
         lock (gate)
         {
-            if (bySite.TryGetValue(key, out known)) return known;
-            return bySite[key] = All[deck.Next()];
+            if (bySite.TryGetValue(key, out known) && Touch(known, now)) return known.Id;
+            if (known != null)
+            {
+                // The site went idle: drop its GPU and screen too so the new identity is self-consistent.
+                Gpus.Forget(key);
+                Displays.Forget(key);
+            }
+            var dealt = All[deck.Next()];
+            bySite[key] = new SiteIdentity(dealt, now);
+            return dealt;
         }
+    }
+
+    /// <summary>Marks the site as in use; false when it has been idle longer than <see cref="IdleTimeout"/>.</summary>
+    static bool Touch(SiteIdentity site, long now)
+    {
+        var seen = Volatile.Read(ref site.Seen);
+        if (now - seen > IdleTimeout.TotalMilliseconds) return false;
+        // Pages fire many requests a second; one timestamp write per second is plenty.
+        if (now - seen >= 1000) Volatile.Write(ref site.Seen, now);
+        return true;
     }
 
     static List<Identity> Build()
