@@ -102,21 +102,21 @@ try{
 var gp=window.Geolocation&&Geolocation.prototype;
 var nativeGeo;
 try{nativeGeo=navigator.geolocation}catch(e){}
-if(gp){
 var seq=1,watches=new Map();
 var coords=function(){return Object.freeze({latitude:@@LAT@@,longitude:@@LON@@,accuracy:@@ACC@@,altitude:null,altitudeAccuracy:null,heading:null,speed:null,toJSON:function(){return{latitude:this.latitude,longitude:this.longitude,accuracy:this.accuracy,altitude:null,altitudeAccuracy:null,heading:null,speed:null}}})};
 var pos=function(){return Object.freeze({coords:coords(),timestamp:Date.now(),toJSON:function(){return{coords:this.coords,timestamp:this.timestamp}}})};
 var emit=function(cb){setTimeout(function(){try{cb(pos())}catch(e){}},0)};
-var g0=gp.getCurrentPosition,w0=gp.watchPosition,c0=gp.clearWatch;
 var get=function getCurrentPosition(ok,err,opt){if(typeof ok!=='function')throw new TypeError('The callback provided as parameter 1 is not a function.');emit(ok)};
 var watch=function watchPosition(ok,err,opt){if(typeof ok!=='function')throw new TypeError('The callback provided as parameter 1 is not a function.');var id=seq++;emit(ok);watches.set(id,setInterval(function(){try{ok(pos())}catch(e){}},30000));return id};
 var clear=function clearWatch(id){var t=watches.get(Number(id));if(t!==undefined){clearInterval(t);watches.delete(Number(id))}};
+if(gp){
+var g0=gp.getCurrentPosition,w0=gp.watchPosition,c0=gp.clearWatch;
 def(gp,'getCurrentPosition',get,g0);def(gp,'watchPosition',watch,w0);def(gp,'clearWatch',clear,c0);
+}
 if(nativeGeo){
 var fakeGeo=new Proxy(nativeGeo,{get:function(t,k){if(k==='getCurrentPosition')return get;if(k==='watchPosition')return watch;if(k==='clearWatch')return clear;var v=t[k];return typeof v==='function'?v.bind(t):v}});
 var np0=window.Navigator&&Navigator.prototype;
 if(np0)acc(np0,'geolocation',fakeGeo);
-}
 }
 var pp=window.Permissions&&Permissions.prototype,q0=pp&&pp.query;
 if(typeof q0==='function'){
