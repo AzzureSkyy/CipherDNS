@@ -113,7 +113,10 @@ Edit `Providers.cs` to add more; names come from the official
   - **Browser location**: when "Obfuscate browser location" is on, page JavaScript receives a coarse synthetic position
     from a rotating city pool through `navigator.geolocation`; it never reads or changes Windows Location Services, adapters,
     DNS, network settings or the computer's actual location. The position is only injected into readable HTTP pages and HTTPS
-    pages when HTTPS scrubbing is enabled.
+    pages when HTTPS scrubbing is enabled. Edge, Chrome, Brave, Opera and other Chromium browsers use the same
+    `navigator.geolocation` API; Firefox uses the same standard API but requires its own trusted certificate for HTTPS
+    rewriting. Browsers or pages that reject the local certificate, use a separate proxy, or avoid the Windows proxy are not
+    covered.
   Limits: only the reported names and values change (texture limits, extension lists, window size, media queries and
   touch events still describe the real device); dedicated
   workers, pages whose policy is set with a `<meta>` tag, and Safari-style identities (which only ever report "Apple GPU")
@@ -149,7 +152,7 @@ Edit `Providers.cs` to add more; names come from the official
 - **Smart app handling** (on by default, switch "Smart apps"): the Windows proxy is seen by every program that honours it, not
   only browsers, and programs like the Apple TV app, games, launchers and video-call apps break when their headers or
   certificates are touched. CipherDNS therefore looks up which program owns each proxy connection and decides per program:
-  - **Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Thorium, Arc, Internet Explorer**: fully scrubbed (headers, HTTPS decryption, spoofing);
+  - **Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Thorium, Arc, Comet (Perplexity), Perplexity, Internet Explorer**: fully scrubbed (headers, HTTPS decryption, spoofing);
   - **Firefox and its forks** (LibreWolf, Waterfox, Floorp, Zen, ...): plain HTTP is scrubbed, HTTPS is left encrypted because they keep their own certificate store;
   - **every other program, and any connection whose program can't be identified**: passed through untouched;
   - **known streaming and call sites** (Apple TV / Music, Netflix, YouTube, Disney+, Prime Video, Max, Hulu, Peacock, Paramount+, Twitch,

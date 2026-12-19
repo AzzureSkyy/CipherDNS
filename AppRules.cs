@@ -29,7 +29,7 @@ static class AppRules
 
     // Browsers that use the Windows certificate store, so the local HTTPS certificate works for them.
     static readonly HashSet<string> TrustingBrowsers = new(StringComparer.OrdinalIgnoreCase)
-    { "chrome", "msedge", "brave", "vivaldi", "opera", "chromium", "iexplore", "thorium", "arc" };
+    { "chrome", "msedge", "brave", "vivaldi", "opera", "chromium", "iexplore", "thorium", "arc", "comet", "perplexity" };
 
     // Browsers with their own certificate store: plain HTTP is scrubbed, HTTPS is left encrypted.
     static readonly HashSet<string> OtherBrowsers = new(StringComparer.OrdinalIgnoreCase)
