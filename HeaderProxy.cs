@@ -61,6 +61,7 @@ static class HeaderProxy
     static int expiredLogged;
     static bool spoofGpu;
     static bool obfuscateIds;
+    static bool obfuscateLocation;
     static bool smartApps = true;
     static int probeFailures;
     static Action<string>? log;
@@ -71,13 +72,15 @@ static class HeaderProxy
     static string ServerString(MitmCa.Authority? ca, int port) =>
         ca != null ? $"http=127.0.0.1:{port};https=127.0.0.1:{port}" : $"http=127.0.0.1:{port}";
 
-    public static void Start(Action<string>? logger, bool decryptHttps = false, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false, bool smart = true)
+    public static void Start(Action<string>? logger, bool decryptHttps = false, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false, bool smart = true, bool obfuscateBrowserLocation = true)
     {
         lock (gate)
         {
             if (listener != null) { EnsureApplied(); return; }
             log = logger;
             spoofGpu = spoofGpuDetails;
+            obfuscateIds = obfuscateDeviceIds;
+            obfuscateLocation = obfuscateBrowserLocation;
             smartApps = smart;
             probeFailures = 0;
             Restore(log); // leftovers from a crashed session or a shutdown that cut the clean-up short
@@ -116,7 +119,7 @@ static class HeaderProxy
                     }
                 }
 
-                var port = Listen(ca, spoofGpu, obfuscateDeviceIds);
+                var port = Listen(ca, spoofGpu, obfuscateDeviceIds, obfuscateBrowserLocation);
                 ourServer = ServerString(ca, port);
                 WriteBackup(ca);
                 ApplySettings();
@@ -130,8 +133,10 @@ static class HeaderProxy
                 if (obfuscateIds)
                     log?.Invoke("Advertising IDs and device details (model, OS, screen) in readable requests are randomized to match the spoofed identity, per site.");
                 if (spoofGpu)
-                    log?.Invoke("GPU, screen / monitor and OS details are replaced (macOS, iOS or Android; one after another, in a random order) on "
+                    log?.Invoke("GPU, screen / monitor and OS details are replaced (macOS or iOS; one after another, in a random order) on "
                         + (ca != null ? "HTTP and HTTPS pages." : "plain HTTP pages; turn on HTTPS scrubbing to cover HTTPS pages."));
+                if (obfuscateLocation)
+                    log?.Invoke("Browser geolocation requests return a coarse synthetic position; Windows and network location settings are unchanged.");
             }
             catch (Exception ex)
             {
@@ -155,10 +160,11 @@ static class HeaderProxy
     }
 
     /// <summary>Starts the listener only (no system settings). Also used by tests.</summary>
-    internal static int Listen(MitmCa.Authority? ca, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false)
+    internal static int Listen(MitmCa.Authority? ca, bool spoofGpuDetails = false, bool obfuscateDeviceIds = false, bool obfuscateBrowserLocationDetails = true)
     {
         spoofGpu = spoofGpuDetails;
         obfuscateIds = obfuscateDeviceIds;
+        obfuscateLocation = obfuscateBrowserLocationDetails;
         var l = new TcpListener(IPAddress.Loopback, 0);
         l.Start();
         listener = l;
@@ -170,14 +176,15 @@ static class HeaderProxy
     }
 
     /// <summary>Changes the spoofing / device-ID / smart-app modes of a running proxy; takes effect on the next request.</summary>
-    public static void SetOptions(Action<string>? logger, bool spoofGpuDetails, bool obfuscateDeviceIds, bool smart)
+    public static void SetOptions(Action<string>? logger, bool spoofGpuDetails, bool obfuscateDeviceIds, bool smart, bool obfuscateBrowserLocationDetails)
     {
         lock (gate)
         {
-            var changed = spoofGpu != spoofGpuDetails || obfuscateIds != obfuscateDeviceIds || smartApps != smart;
+            var changed = spoofGpu != spoofGpuDetails || obfuscateIds != obfuscateDeviceIds || smartApps != smart || obfuscateLocation != obfuscateBrowserLocationDetails;
             var smartChanged = smartApps != smart;
             spoofGpu = spoofGpuDetails;
             obfuscateIds = obfuscateDeviceIds;
+            obfuscateLocation = obfuscateBrowserLocationDetails;
             smartApps = smart;
             if (listener == null || !changed) return;
             if (smartChanged)
@@ -186,7 +193,7 @@ static class HeaderProxy
                 if (smart) StoreApps.Apply(logger); else StoreApps.Remove();
             }
             static string S(bool b) => b ? "on" : "off";
-            logger?.Invoke($"Header scrubbing updated: GPU / screen / OS spoofing {S(spoofGpuDetails)}, device-ID randomizing {S(obfuscateDeviceIds)}, smart app handling {S(smart)}.");
+            logger?.Invoke($"Header scrubbing updated: GPU / screen / OS spoofing {S(spoofGpuDetails)}, browser location obfuscation {S(obfuscateBrowserLocationDetails)}, device-ID randomizing {S(obfuscateDeviceIds)}, smart app handling {S(smart)}.");
         }
     }
 
@@ -240,7 +247,7 @@ static class HeaderProxy
             try { cts?.Cancel(); } catch { }
             try { listener?.Stop(); } catch { }
             var ca = authority;
-            var port = Listen(ca, spoofGpu, obfuscateIds);
+            var port = Listen(ca, spoofGpu, obfuscateIds, obfuscateLocation);
             ourServer = ServerString(ca, port);
             UpdateBackupServer();
             ApplySettings();
@@ -568,7 +575,7 @@ static class HeaderProxy
             if (upstream == null) { await Reply(cs, 502, "Bad Gateway"); return; }
             var us = upstream.GetStream();
             var extra = head.Total - head.End - 4;
-            var page = !isConnect && spoofGpu && handling != Handling.Passthrough && PageInjector.IsPageRequest(lines.Skip(1));
+            var page = !isConnect && (spoofGpu || obfuscateLocation) && handling != Handling.Passthrough && PageInjector.IsPageRequest(lines.Skip(1));
 
             if (isConnect)
                 await cs.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
@@ -629,7 +636,7 @@ static class HeaderProxy
             return;
         }
 
-        var page = spoofGpu && PageInjector.IsPageRequest(lines.Skip(1));
+        var page = (spoofGpu || obfuscateLocation) && PageInjector.IsPageRequest(lines.Skip(1));
         await us.WriteAsync(Scrub(first[0], first[1], first[2], lines.Skip(1), host, port, 443, page), ct);
         var extra = head.Total - head.End - 4;
         if (extra > 0) await us.WriteAsync(head.Buf.AsMemory(head.End + 4, extra), ct);
@@ -646,7 +653,7 @@ static class HeaderProxy
             _ = t.Exception;
             try { upstreamSocket?.Shutdown(SocketShutdown.Send); } catch { }
         }, CancellationToken.None);
-        if (inject is { } i) await PageInjector.Respond(upstream, client, i.Method, i.Host, ct);
+        if (inject is { } i) await PageInjector.Respond(upstream, client, i.Method, i.Host, spoofGpu, obfuscateLocation, ct);
         else await upstream.CopyToAsync(client, ct);
     }
 

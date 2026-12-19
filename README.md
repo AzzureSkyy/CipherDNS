@@ -10,7 +10,7 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.2: `C3B6DE7EB1D2481DE68A3BA2DB2A4F461203B6247E2F493E6FFD69CF2573E598`.
+SHA-256 of 1.1.2: `AD1842B7EA310B797672639513AFFB69B4611DAA9D9028C18DCFB520AD860897`.
 
 ## Services
 | Service | Type |
@@ -44,11 +44,12 @@ Edit `Providers.cs` to add more; names come from the official
   packet-rewriting driver), so this makes the fingerprint generic/inconsistent rather than a perfect impersonation,
   and a site comparing it with your browser's User-Agent could notice the mismatch.
 - **HTTP header scrubbing** (on by default, switch): a small local proxy on `127.0.0.1` (random port) is set as the
-  per-user Windows proxy. For plain-HTTP requests it replaces `User-Agent` and `Accept-Language` with a random
-  one of **25 built-in identities** (Safari / Chrome / Edge / Firefox / Opera on macOS; Safari / Chrome / Firefox / Edge on
-  iOS; Chrome / Firefox / Samsung Internet / Edge / Opera on Android; never your real Windows, and no Linux or ChromeOS;
-  iOS and Android identities are phones, so sites may serve their mobile layout; English variants only so sites keep working). They are dealt as a **shuffled
-  sequence**: each new site gets the next identity, all 25 are used once before any repeats, and the order is reshuffled
+  per-user Windows proxy. For plain-HTTP requests it  replaces `User-Agent` and `Accept-Language` with a random
+  one of **18 built-in identities** (Safari / Chrome / Edge / Firefox / Opera on macOS and Safari / Chrome / Firefox / Edge on
+  iOS; never Android, Windows, Linux or ChromeOS; iOS identities are phones, so sites may serve their mobile layout;
+  English variants only so sites keep working). They are dealt as a **shuffled sequence**: each new site gets the next identity,
+  all 18 are used once before any repeats, and the order is reshuffled
+
   from a cryptographic random generator each round (and at every connect). A site keeps its identity while you are
   using it, because changing it between requests breaks logins; once a site has had no requests for **30 minutes**, its
   next visit is dealt a fresh identity (with a matching GPU and screen), so a PC that stays connected for days does not
@@ -99,17 +100,20 @@ Edit `Providers.cs` to add more; names come from the official
   card, monitor and OS through JavaScript (WebGL / WebGPU, `screen.*`, `navigator.*`), not through headers. CipherDNS
   inserts a small script at the top of HTML pages it can read (plain
   HTTP, plus HTTPS when HTTPS scrubbing is on) that makes the browser report a **different GPU, monitor and OS** than the real ones.
-  - **GPU**: macOS has 27 models (Intel HD/UHD/Iris, AMD Radeon, NVIDIA GeForce), Android has 30 (Adreno and Mali) and iOS
-    has 7 Apple chips; chosen to match the random browser identity, written the way that browser formats them.
+  - **GPU**: macOS has 27 models (Intel HD/UHD/Iris, AMD Radeon, NVIDIA GeForce) and iOS has 7 Apple chips; chosen to
+    match the random browser identity, written the way that browser formats them.
   - **Screen / monitor**: `screen.width`, `height`, `availWidth`, `availHeight`, `colorDepth`, `pixelDepth` and
-    `devicePixelRatio` come from a pool of Mac displays (16 sizes), iPhone screens (10) and Android phone screens (16)
-    matching the identity's OS.
+    `devicePixelRatio` come from a pool of Mac displays (16 sizes) or iPhone screens (10), matching the identity's OS.
   - **OS**: `navigator.userAgent`, `appVersion`, `platform`, `vendor` and `maxTouchPoints` match the identity so they agree
     with the headers; `navigator.userAgentData` is hidden.
   Each one is handed out as a **shuffled sequence** per OS: each new site gets the next entry for the OS of its identity,
   every entry is used once before any repeats, and the order is reshuffled from a cryptographic random generator each
   round. A site keeps its values while it is in use (changing them between page loads would look broken) and gets new ones after 30 idle minutes, in step with its identity. The script is allowed through a page's Content-Security-Policy by adding its
   own hash (other rules are untouched), makes the patched functions look native, and removes itself after running.
+  - **Browser location**: when "Obfuscate browser location" is on, page JavaScript receives a coarse synthetic position
+    from a rotating city pool through `navigator.geolocation`; it never reads or changes Windows Location Services, adapters,
+    DNS, network settings or the computer's actual location. The position is only injected into readable HTTP pages and HTTPS
+    pages when HTTPS scrubbing is enabled.
   Limits: only the reported names and values change (texture limits, extension lists, window size, media queries and
   touch events still describe the real device); dedicated
   workers, pages whose policy is set with a `<meta>` tag, and Safari-style identities (which only ever report "Apple GPU")

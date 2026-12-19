@@ -32,6 +32,7 @@ public sealed class MainForm : Form
         ? "Also scrub HTTPS (uses the local root certificate)"
         : "Also scrub HTTPS (trusts a temporary local certificate)", MitmCa.IsPermanentInstalled());
     readonly ToggleSwitch spoofGpu = Sw("Spoof GPU, screen and OS details (rotating)", true);
+    readonly ToggleSwitch obfuscateBrowserLocation = Sw("Obfuscate browser location (synthetic coarse position)", true);
     readonly ToggleSwitch smartApps = Sw("Smart apps: only browsers scrubbed, streaming left alone", true);
     readonly ToggleSwitch blockTelemetry = Sw("Block telemetry / ad targeting, randomize device IDs", true);
     readonly ToggleSwitch tuneNet = Sw("Network speed tuning (nettune)", false);
@@ -83,7 +84,7 @@ public sealed class MainForm : Form
         var switches = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 14), BackColor = Theme.Back };
         switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, blockTelemetry, tuneNet, runAtStartup })
+        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, obfuscateBrowserLocation, blockTelemetry, tuneNet, runAtStartup })
         {
             s.Dock = DockStyle.Fill;
             tips.SetToolTip(s, s.Text);
@@ -99,7 +100,7 @@ public sealed class MainForm : Form
             if (dlg.ShowDialog(this) == DialogResult.OK) Append("App exceptions updated: " + (AppRules.LeaveAlone.Count == 0 ? "none." : string.Join(", ", AppRules.LeaveAlone.OrderBy(n => n)) + "."));
         };
         // Every option takes effect immediately on a live connection; nothing needs a disconnect or reconnect.
-        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, blockTelemetry })
+        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, obfuscateBrowserLocation, blockTelemetry })
             s.CheckedChanged += (_, _) => QueueEngineApply();
         tips.SetToolTip(tuneNet, "Applies the nettune performance settings to your network adapters (Wi-Fi and Ethernet, any brand; options a driver doesn't have are skipped): " +
             "TCP auto-tuning and receive coalescing, fastest Wi-Fi band and standard, highest transmit power, no adapter power saving, " +
@@ -218,7 +219,7 @@ public sealed class MainForm : Form
     Task engineChain = Task.CompletedTask;
 
     Options Snapshot() => new(blockIpv6.Checked, lockDns.Checked, maskTcp.Checked, scrubHttp.Checked,
-        decryptHttps.Checked, spoofGpu.Checked, blockTelemetry.Checked, smartApps.Checked);
+        decryptHttps.Checked, spoofGpu.Checked, blockTelemetry.Checked, smartApps.Checked, obfuscateBrowserLocation.Checked);
 
     void QueueEngineApply()
     {

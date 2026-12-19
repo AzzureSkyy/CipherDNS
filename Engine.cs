@@ -6,7 +6,7 @@ using System.Text;
 namespace CipherDNS;
 
 /// <summary>The on/off options of a session. They can be changed while connected (see <see cref="Engine.Apply"/>).</summary>
-public sealed record Options(bool BlockIpv6, bool LockDns, bool MaskTcp, bool ScrubHttp, bool DecryptHttps, bool SpoofGpu, bool BlockTelemetry, bool SmartApps = true);
+public sealed record Options(bool BlockIpv6, bool LockDns, bool MaskTcp, bool ScrubHttp, bool DecryptHttps, bool SpoofGpu, bool BlockTelemetry, bool SmartApps = true, bool ObfuscateBrowserLocation = true);
 
 /// <summary>Runs the bundled dnscrypt-proxy engine and points Windows DNS at it.</summary>
 public sealed class Engine : IDisposable
@@ -21,7 +21,7 @@ public sealed class Engine : IDisposable
     bool reloading;
     // Changes whenever a session starts or stops, so a background change that began earlier can tell it is stale.
     int generation;
-    Options opts = new(true, true, true, true, false, true, true);
+    Options opts = new(true, true, true, true, false, true, true, true, true);
     readonly object applyLock = new();
     System.Threading.Timer? watchdog;
 
@@ -209,11 +209,11 @@ public sealed class Engine : IDisposable
         if (!old.ScrubHttp || old.DecryptHttps != n.DecryptHttps)
         {
             HeaderProxy.Stop(null);
-            HeaderProxy.Start(Log, n.DecryptHttps, n.SpoofGpu, n.BlockTelemetry, n.SmartApps);
+            HeaderProxy.Start(Log, n.DecryptHttps, n.SpoofGpu, n.BlockTelemetry, n.SmartApps, n.ObfuscateBrowserLocation);
             return;
         }
-        if (old.SpoofGpu != n.SpoofGpu || old.BlockTelemetry != n.BlockTelemetry || old.SmartApps != n.SmartApps)
-            HeaderProxy.SetOptions(Log, n.SpoofGpu, n.BlockTelemetry, n.SmartApps);
+        if (old.SpoofGpu != n.SpoofGpu || old.BlockTelemetry != n.BlockTelemetry || old.SmartApps != n.SmartApps || old.ObfuscateBrowserLocation != n.ObfuscateBrowserLocation)
+            HeaderProxy.SetOptions(Log, n.SpoofGpu, n.BlockTelemetry, n.SmartApps, n.ObfuscateBrowserLocation);
     }
 
     void ReloadEngine(Provider prov, Options n, int g)
@@ -531,7 +531,7 @@ public sealed class Engine : IDisposable
         var o = opts;
         if (o.LockDns) AddDnsLock();
         if (o.MaskTcp) TcpStack.Apply(Log);
-        if (o.ScrubHttp) HeaderProxy.Start(Log, o.DecryptHttps, o.SpoofGpu, o.BlockTelemetry, o.SmartApps);
+        if (o.ScrubHttp) HeaderProxy.Start(Log, o.DecryptHttps, o.SpoofGpu, o.BlockTelemetry, o.SmartApps, o.ObfuscateBrowserLocation);
     }
 
     void Watchdog()

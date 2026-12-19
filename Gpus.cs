@@ -10,7 +10,7 @@ namespace CipherDNS;
 sealed record Gpu(DeviceOs Os, string Maker, string Model, string Detail, string Arch);
 
 /// <summary>
-/// Older GPU models that pages see instead of the real one. Each OS (macOS, iOS, Android) has a pool of models matching
+/// Older GPU models that pages see instead of the real one. Each OS (macOS or iOS) has a pool of models matching
 /// the OS of the current browser identity. They are handed out as a shuffled sequence: one after the other, every model
 /// used once before any repeats, and the order is reshuffled from a cryptographic RNG each time the sequence runs out.
 /// A site keeps the same GPU for the whole session (changing it between page loads would look broken); each new site
@@ -24,9 +24,8 @@ static class Gpus
 
     public static IReadOnlyList<Gpu> MacPool { get; } = BuildMac();
     public static IReadOnlyList<Gpu> IosPool { get; } = BuildIos();
-    public static IReadOnlyList<Gpu> AndroidPool { get; } = BuildAndroid();
 
-    static IReadOnlyList<Gpu> PoolOf(DeviceOs os) => os switch { DeviceOs.Mac => MacPool, DeviceOs.Ios => IosPool, _ => AndroidPool };
+    static IReadOnlyList<Gpu> PoolOf(DeviceOs os) => os == DeviceOs.Mac ? MacPool : IosPool;
 
     /// <summary>Starts a new session: every OS gets a fresh random sequence.</summary>
     public static void NewSession()
@@ -71,12 +70,6 @@ static class Gpus
         // Every iOS browser is WebKit, and Safari on macOS hides the model too.
         if (id.Os == DeviceOs.Ios || id.Name.StartsWith("Safari", StringComparison.Ordinal)) return ("Apple Inc.", "Apple GPU");
         var firefox = id.Name.StartsWith("Firefox", StringComparison.Ordinal);
-        if (g.Os == DeviceOs.Android)
-            return g.Maker switch
-            {
-                "qualcomm" => firefox ? ("Qualcomm", g.Model) : ("Google Inc. (Qualcomm)", $"ANGLE (Qualcomm, {g.Model}, OpenGL ES 3.2)"),
-                _ => firefox ? ("ARM", g.Model) : ("Google Inc. (ARM)", $"ANGLE (ARM, {g.Model}, OpenGL ES 3.2)"),
-            };
         return g.Maker switch
         {
             "intel" => firefox ? ("Intel Inc.", g.Model) : ("Google Inc. (Intel Inc.)", $"ANGLE (Intel Inc., {g.Model}, OpenGL 4.1)"),
@@ -114,22 +107,6 @@ static class Gpus
         [
             P("A11", "common-2"), P("A12", "common-2"), P("A13", "common-3"), P("A14", "common-3"),
             P("A15", "common-3"), P("A16", "common-3"), P("A17 Pro", "metal-3"),
-        ];
-    }
-
-    static List<Gpu> BuildAndroid()
-    {
-        static Gpu Q(string m, string arch) => new(DeviceOs.Android, "qualcomm", $"Adreno (TM) {m}", "", arch);
-        static Gpu M(string m, string arch) => new(DeviceOs.Android, "arm", $"Mali-{m}", "", arch);
-        return
-        [
-            Q("505", "adreno-5"), Q("506", "adreno-5"), Q("508", "adreno-5"), Q("509", "adreno-5"), Q("512", "adreno-5"),
-            Q("530", "adreno-5"), Q("540", "adreno-5"), Q("610", "adreno-6"), Q("612", "adreno-6"), Q("616", "adreno-6"),
-            Q("618", "adreno-6"), Q("619", "adreno-6"), Q("620", "adreno-6"), Q("630", "adreno-6"), Q("640", "adreno-6"),
-            Q("642L", "adreno-6"), Q("650", "adreno-6"), Q("660", "adreno-6"),
-            M("T830 MP2", "midgard"), M("T860 MP2", "midgard"), M("T880 MP4", "midgard"), M("G31 MP2", "bifrost"),
-            M("G51", "bifrost"), M("G52 MC2", "bifrost"), M("G71 MP8", "bifrost"), M("G72 MP3", "bifrost"),
-            M("G76 MC4", "bifrost"), M("G57 MC2", "valhall"), M("G77 MC9", "valhall"), M("G78 MP14", "valhall"),
         ];
     }
 }

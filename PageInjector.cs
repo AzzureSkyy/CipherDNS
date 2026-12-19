@@ -8,8 +8,8 @@ namespace CipherDNS;
 
 /// <summary>
 /// Injects a small script at the top of HTML pages that makes WebGL / WebGPU report an older GPU than the real one
-/// (see <see cref="Gpus"/>), and makes the page see a different monitor / screen (see <see cref="Displays"/>) and the
-/// OS of the current browser identity (navigator.userAgent / platform / vendor / maxTouchPoints). Runs only on traffic the local proxy can read: plain HTTP, and HTTPS when the user opted in to
+/// (see <see cref="Gpus"/>), makes the page see a different monitor / screen (see <see cref="Displays"/>) and the
+/// OS of the current browser identity, and can return a coarse synthetic browser location. Runs only on traffic the local proxy can read: plain HTTP, and HTTPS when the user opted in to
 /// the session-only local certificate. The script is allowed through a page's Content-Security-Policy by adding its
 /// SHA-256 hash, so the policy is not weakened for anything else. Nothing leaves the machine.
 /// Limits: only the reported names change (limits and extension lists still describe the real GPU); dedicated workers,
@@ -21,7 +21,8 @@ static class PageInjector
 (function(){
 var V=@@V@@,R=@@R@@,GV=@@GV@@,GA=@@GA@@,GD=@@GD@@;
 var SC=@@SC@@,DPR=@@DPR@@,NU=@@NU@@,NA=@@NA@@,NP=@@NP@@,NV=@@NV@@,NT=@@NT@@;
-try{
+@@GEO@@
+@@GPU@@
 var ts=Function.prototype.toString,nat=new WeakMap();
 var reg=function(w,o,n){try{nat.set(w,ts.call(o));if(n)Object.defineProperty(w,'name',{value:n,configurable:true})}catch(e){}return w};
 var tw=function toString(){var s=nat.get(this);return s===undefined?ts.call(this):s};
@@ -55,8 +56,10 @@ def(P,'requestAdapterInfo',reg(w2,ri));
 }
 }
 }catch(e){}
-try{
-var acc=function(o,k,v){try{
+@@ENDGPU@@
+@@SCREENOS@@
+ try{
+ var acc=function(o,k,v){try{
 if(!o)return;
 var d=Object.getOwnPropertyDescriptor(o,k);
 if(d&&d.get){var g=function(){return v};reg(g,d.get,d.get.name);Object.defineProperty(o,k,{get:g,set:d.set,enumerable:d.enumerable,configurable:true})}
@@ -68,18 +71,23 @@ acc(window,'devicePixelRatio',DPR);
 var np=window.Navigator&&Navigator.prototype;
 acc(np,'userAgent',NU);acc(np,'appVersion',NA);acc(np,'platform',NP);acc(np,'vendor',NV);acc(np,'maxTouchPoints',NT);acc(np,'userAgentData',undefined);
 }catch(e){}
+@@ENDSCREENOS@@
 try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}catch(e){}
 })();
 """;
 
-    public static (string Text, string Hash) BuildScript(string host)
+    public static (string Text, string Hash) BuildScript(string host, bool spoofGpu = true, bool obfuscateLocation = false)
     {
         var id = Identities.ForHost(host);
         var gpu = Gpus.ForHost(host);
         var screen = Displays.ForHost(host);
+        var location = BrowserLocations.ForHost(host);
         var (vendor, renderer) = Gpus.Describe(gpu, id);
         static string J(string s) => JsonSerializer.Serialize(s);
         static string N(double d) => d.ToString(CultureInfo.InvariantCulture);
+        var geo = obfuscateLocation
+            ? "try{var g=navigator.geolocation;if(g){var p={coords:{latitude:" + N(location.Latitude) + ",longitude:" + N(location.Longitude) + ",accuracy:" + N(location.Accuracy) + ",altitude:null,altitudeAccuracy:null,heading:null,speed:null},timestamp:Date.now()};var cp=function(s){setTimeout(function(){if(typeof s==='function')s(p)},0)};Object.defineProperty(g,'getCurrentPosition',{value:cp,configurable:true});Object.defineProperty(g,'watchPosition',{value:function(s){cp(s);return 1},configurable:true});Object.defineProperty(g,'clearWatch',{value:function(){},configurable:true})}}catch(e){}"
+            : "";
         var text = Template.Replace("\r\n", "\n")
             .Replace("@@V@@", J(vendor)).Replace("@@R@@", J(renderer))
             .Replace("@@GV@@", J(gpu.Maker)).Replace("@@GA@@", J(gpu.Arch))
@@ -87,7 +95,12 @@ try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}
             .Replace("@@SC@@", $"[{screen.Width},{screen.Height},{screen.AvailWidth},{screen.AvailHeight},{screen.Depth}]")
             .Replace("@@DPR@@", N(screen.Dpr))
             .Replace("@@NU@@", J(id.UserAgent)).Replace("@@NA@@", J(id.AppVersion)).Replace("@@NP@@", J(id.Platform))
-            .Replace("@@NV@@", J(id.Vendor)).Replace("@@NT@@", id.Touch.ToString(CultureInfo.InvariantCulture));
+            .Replace("@@NV@@", J(id.Vendor)).Replace("@@NT@@", id.Touch.ToString(CultureInfo.InvariantCulture))
+            .Replace("@@GEO@@", geo)
+            .Replace("@@GPU@@", spoofGpu ? "if(true){" : "if(false){")
+            .Replace("@@ENDGPU@@", "}")
+            .Replace("@@SCREENOS@@", spoofGpu ? "if(true){" : "if(false){")
+            .Replace("@@ENDSCREENOS@@", "}");
         return (text, "'sha256-" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(text))) + "'");
     }
 
@@ -137,7 +150,7 @@ try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}
     /// the head tag, and are sent without a length so the connection end marks the body end; everything else is
     /// copied byte for byte.
     /// </summary>
-    public static async Task Respond(Stream upstream, Stream client, string method, string host, CancellationToken ct)
+    public static async Task Respond(Stream upstream, Stream client, string method, string host, bool spoofGpu, bool obfuscateLocation, CancellationToken ct)
     {
         Stream src = upstream;
         while (true)
@@ -213,7 +226,7 @@ try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}
             }
             if (at < 0) at = TagEnd(buf.AsSpan(0, n), "<html");
 
-            var script = at >= 0 ? BuildScript(host) : default;
+            var script = at >= 0 ? BuildScript(host, spoofGpu, obfuscateLocation) : default;
             var sb = new StringBuilder(lines[0]).Append("\r\n");
             foreach (var (name, value) in headers)
             {

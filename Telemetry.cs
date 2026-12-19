@@ -79,8 +79,6 @@ static class Telemetry
     static readonly Regex DecimalNumber = new(@"^\d+(\.\d+)?$", RegexOptions.Compiled);
     static readonly Regex WindowsVersion = new(@"^(10|11)(\.\d+)*$", RegexOptions.Compiled);
     static readonly Regex HexId = new(@"^[0-9a-fA-F:\-]+$", RegexOptions.Compiled);
-    static readonly Regex AndroidModel = new(@"Android [\d.]+; ([^;)]+)\)", RegexOptions.Compiled);
-    static readonly Regex AndroidVersion = new(@"Android ([\d.]+)", RegexOptions.Compiled);
     static readonly Regex IosVersion = new(@"iPhone OS ([\d_]+)", RegexOptions.Compiled);
 
     /// <summary>Rewrites advertising-ID and device-detail values in the query string; everything else is left as it was.</summary>
@@ -154,34 +152,15 @@ static class Telemetry
         return false;
     }
 
-    static string OsName(Identity id) => id.Os switch { DeviceOs.Mac => "macOS", DeviceOs.Ios => "iOS", _ => "Android" };
+    static string OsName(Identity id) => id.Os == DeviceOs.Mac ? "macOS" : "iOS";
 
-    static string OsVersion(Identity id) => id.Os switch
-    {
-        DeviceOs.Mac => "10.15.7",
-        DeviceOs.Ios => IosVersion.Match(id.UserAgent) is { Success: true } i ? i.Groups[1].Value.Replace('_', '.') : "17.6",
-        _ => AndroidVersion.Match(id.UserAgent) is { Success: true } a ? a.Groups[1].Value : "14",
-    };
+    static string OsVersion(Identity id) => id.Os == DeviceOs.Mac
+        ? "10.15.7"
+        : IosVersion.Match(id.UserAgent) is { Success: true } i ? i.Groups[1].Value.Replace('_', '.') : "17.6";
 
-    static string Model(Identity id)
-    {
-        switch (id.Os)
-        {
-            case DeviceOs.Mac: return "MacBookPro16,1";
-            case DeviceOs.Ios: return "iPhone14,5";
-            default:
-                var m = AndroidModel.Match(id.UserAgent);
-                var model = m.Success ? m.Groups[1].Value.Replace("SAMSUNG ", "").Trim() : "";
-                return model.Length == 0 || model.Equals("Mobile", StringComparison.OrdinalIgnoreCase) ? "Pixel 7" : model;
-        }
-    }
+    static string Model(Identity id) => id.Os == DeviceOs.Mac ? "MacBookPro16,1" : "iPhone14,5";
 
-    static string Maker(Identity id)
-    {
-        if (id.Os != DeviceOs.Android) return "Apple";
-        var model = Model(id);
-        return model.StartsWith("SM-", StringComparison.Ordinal) ? "samsung" : "Google";
-    }
+    static string Maker(Identity id) => "Apple";
 
     /// <summary>
     /// A random replacement with the same shape as the original (UUID, hex, digits or letters), derived from the session
