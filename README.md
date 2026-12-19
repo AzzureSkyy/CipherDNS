@@ -6,7 +6,8 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 
 ## Download
 **[Get the Windows installer: CipherDNS-Setup-1.1.3.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
-
+Also an included bad USB powershell auto installer, my Norton temporarily flags Cipher but clears it thats only because 
+the program is unsigned, has no viral content of my knowledge, in this personal distribution.
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
