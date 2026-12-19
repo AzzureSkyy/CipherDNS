@@ -1,0 +1,34 @@
+REM CipherDNS installer for Windows 10/11 - run only on your own PC
+REM Requires .NET 10 SDK, internet access, and approval of Windows UAC prompt
+DELAY 1500
+GUI r
+DELAY 650
+STRING powershell.exe -NoLogo -NoExit -NoProfile
+ENTER
+DELAY 1800
+STRING $ErrorActionPreference = "Stop"
+ENTER
+STRING $folder = Join-Path $env:USERPROFILE "Downloads\CipherDNS-Install"
+ENTER
+STRING New-Item -ItemType Directory -Force -Path $folder | Out-Null
+ENTER
+STRING $zip = Join-Path $folder "source.zip"
+ENTER
+STRING Invoke-WebRequest -Uri "https://github.com/AzzureSkyy/CipherDNS/archive/refs/heads/main.zip" -OutFile $zip
+ENTER
+STRING Expand-Archive -LiteralPath $zip -DestinationPath $folder -Force
+ENTER
+STRING Set-Location (Join-Path $folder "CipherDNS-main")
+ENTER
+STRING if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw "Install the .NET 10 SDK from dotnet.microsoft.com/download, then rerun." }
+ENTER
+STRING & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\get-engine.ps1
+ENTER
+STRING if ($LASTEXITCODE -ne 0) { throw "Engine download failed" }
+ENTER
+STRING & dotnet build -c Release
+ENTER
+STRING if ($LASTEXITCODE -ne 0) { throw "Build failed. Check that the .NET 10 SDK is installed." }
+ENTER
+STRING Start-Process -FilePath .\bin\Release\net10.0-windows\CipherDNS.exe -Verb RunAs
+ENTER
