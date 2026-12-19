@@ -10,7 +10,7 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.2: `AD1842B7EA310B797672639513AFFB69B4611DAA9D9028C18DCFB520AD860897`.
+SHA-256 of 1.1.2: `306BD0D3B2AE1A0C6463FEF421391C0E158C882B02DDD083C5D3243A337DA0AE`.
 
 ## Services
 | Service | Type |
