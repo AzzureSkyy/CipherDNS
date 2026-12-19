@@ -1,4 +1,4 @@
-﻿# CipherDNS
+# CipherDNS
 
 Personal Windows tray app for encrypted DNS using the DNSCrypt protocol.
 It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy) engine
@@ -10,7 +10,7 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.3: `F9294E46C8EB3AD74F36AA12E70BB843D19DA74D43C83AFC30AB2178C8A50A0F`.
+SHA-256 of 1.1.3: `581E2681B00ABAE4BED526A572F339CC7702058B6ED64D9DBCB23CC59CE0FAFF`.
 
 ## Services
 | Service | Type |
@@ -109,14 +109,21 @@ Edit `Providers.cs` to add more; names come from the official
   every entry is used once before any repeats, and the order is reshuffled from a cryptographic random generator each
   round. A site keeps its values while it is in use (changing them between page loads would look broken) and gets new ones after 30 idle minutes, in step with its identity. The script is allowed through a page's Content-Security-Policy by adding its
   own hash (other rules are untouched), makes the patched functions look native, and removes itself after running.
-  - **Browser location**: when "Obfuscate browser location" is on, page JavaScript receives a coarse synthetic position
-    from a rotating city pool through `navigator.geolocation` (`getCurrentPosition`, `watchPosition` and `clearWatch`), and
-    geolocation permission queries consistently report granted. It never reads or changes Windows Location Services, adapters,
-    DNS, network settings, GPS or the computer's actual location. Turning the switch off leaves the browser's native geolocation
-    methods and permission result untouched. The position is only injected into readable HTTP pages and HTTPS pages when HTTPS
-    scrubbing is enabled. Edge, Chrome, Brave, Opera, Comet and Perplexity use the Chromium path; Firefox uses the same standard
-    APIs but also needs the trusted-certificate policy described above. Browsers or pages that reject the local certificate, use
-    a separate proxy, or avoid the Windows proxy are not covered.
+  - **Browser location**: when "Obfuscate browser location" is on, page JavaScript receives a fresh cryptographically generated
+    latitude, longitude and accuracy for every injected document through both `navigator.geolocation` and the
+    `Geolocation` prototype (`getCurrentPosition`, `watchPosition` and `clearWatch`). This is not a finite city list: each
+    coordinate is generated from random 64-bit components, giving an effectively inexhaustible space of possible locations.
+    Google Maps and similar Maps-style calls cannot retain the native geolocation object. Geolocation permission queries
+    consistently report granted. It never reads or changes Windows Location Services, adapters, DNS, network settings, GPS or
+    the computer's actual location. Turning the switch off leaves the browser's native geolocation methods and permission result
+    untouched. The position is only injected into readable HTTP pages and HTTPS pages when HTTPS scrubbing is enabled.
+    Edge, Chrome, Brave, Opera, Comet and Perplexity use the Chromium path; Firefox uses the same standard APIs but also needs
+    the trusted-certificate policy described above. Browsers or pages that reject the local certificate, use a separate proxy,
+    avoid the Windows proxy, or derive location from the network/IP instead of browser geolocation are not covered; preventing
+    IP-based location requires a remote egress/VPN location, not JavaScript injection. A true Windows-wide override is not
+    exposed to ordinary unpackaged desktop apps: Microsoft's `GeolocationProvider` requires a packaged `runFullTrust`
+    capability and a Limited Access Feature token. CipherDNS therefore does not pretend that a browser switch changes Windows
+    Location Services, GPS devices, Wi-Fi positioning, or every native application.
   Limits: only the reported names and values change (texture limits, extension lists, window size, media queries and
   touch events still describe the real device); dedicated
   workers, pages whose policy is set with a `<meta>` tag, and Safari-style identities (which only ever report "Apple GPU")
