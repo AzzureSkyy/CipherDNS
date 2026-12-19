@@ -575,7 +575,7 @@ static class HeaderProxy
             if (upstream == null) { await Reply(cs, 502, "Bad Gateway"); return; }
             var us = upstream.GetStream();
             var extra = head.Total - head.End - 4;
-            var page = !isConnect && (spoofGpu || obfuscateLocation) && handling != Handling.Passthrough && PageInjector.IsPageRequest(lines.Skip(1));
+            var page = !isConnect && handling != Handling.Passthrough && PageInjector.IsPageRequest(lines.Skip(1));
 
             if (isConnect)
                 await cs.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
@@ -636,7 +636,7 @@ static class HeaderProxy
             return;
         }
 
-        var page = (spoofGpu || obfuscateLocation) && PageInjector.IsPageRequest(lines.Skip(1));
+        var page = PageInjector.IsPageRequest(lines.Skip(1));
         await us.WriteAsync(Scrub(first[0], first[1], first[2], lines.Skip(1), host, port, 443, page), ct);
         var extra = head.Total - head.End - 4;
         if (extra > 0) await us.WriteAsync(head.Buf.AsMemory(head.End + 4, extra), ct);
@@ -694,7 +694,7 @@ static class HeaderProxy
             if (name.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)) { kept.Add("Accept-Language: " + id.AcceptLanguage); continue; }
             if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase)) continue;
             // Only encodings the page rewriter can decode; and no cached-copy checks, so pages always arrive fresh.
-            if (spoofGpu && name.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) { kept.Add("Accept-Encoding: gzip, deflate, br"); continue; }
+            if (page && name.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) { kept.Add("Accept-Encoding: gzip, deflate, br"); continue; }
             if (page && (name.Equals("If-None-Match", StringComparison.OrdinalIgnoreCase) || name.Equals("If-Modified-Since", StringComparison.OrdinalIgnoreCase))) continue;
             if (Drop.Contains(name) || name.StartsWith("Sec-CH-", StringComparison.OrdinalIgnoreCase)
                 || name.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase)) continue;

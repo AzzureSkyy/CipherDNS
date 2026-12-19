@@ -19,25 +19,33 @@ static class PageInjector
 {
     const string Template = """
 (function(){
+'use strict';
 var V=@@V@@,R=@@R@@,GV=@@GV@@,GA=@@GA@@,GD=@@GD@@;
 var SC=@@SC@@,DPR=@@DPR@@,NU=@@NU@@,NA=@@NA@@,NP=@@NP@@,NV=@@NV@@,NT=@@NT@@;
-@@GEO@@
-@@GPU@@
+var UAB=@@UAB@@,UAP=@@UAP@@;
 var ts=Function.prototype.toString,nat=new WeakMap();
 var reg=function(w,o,n){try{nat.set(w,ts.call(o));if(n)Object.defineProperty(w,'name',{value:n,configurable:true})}catch(e){}return w};
 var tw=function toString(){var s=nat.get(this);return s===undefined?ts.call(this):s};
 nat.set(tw,ts.call(ts));
-Object.defineProperty(Function.prototype,'toString',{value:tw,writable:true,configurable:true,enumerable:false});
-var def=function(o,k,v){Object.defineProperty(o,k,{value:v,writable:true,configurable:true,enumerable:true})};
+try{Object.defineProperty(Function.prototype,'toString',{value:tw,writable:true,configurable:true,enumerable:false})}catch(e){}
+var def=function(o,k,v,src){try{Object.defineProperty(o,k,{value:reg(v,src||v,k),writable:true,configurable:true,enumerable:true})}catch(e){}};
+var acc=function(o,k,v){try{
+if(!o)return;var p=o,d;
+while(p&&!(d=Object.getOwnPropertyDescriptor(p,k)))p=Object.getPrototypeOf(p);
+if(!d||!d.get)return;
+var g=function(){return v};reg(g,d.get,d.get.name);
+Object.defineProperty(o,k,{get:g,set:d.set,enumerable:d.enumerable,configurable:true});
+}catch(e){}};
+@@GEO@@
+@@GPU@@
 [window.WebGLRenderingContext,window.WebGL2RenderingContext].forEach(function(C){
 try{
 if(!C||!C.prototype)return;
 var o=C.prototype.getParameter;
 var w=function getParameter(p){if(p===37445)return V;if(p===37446)return R;return o.apply(this,arguments)};
-def(C.prototype,'getParameter',reg(w,o));
+def(C.prototype,'getParameter',w,o);
 }catch(e){}
 });
-}catch(e){}
 try{
 if(window.GPUAdapter){
 var P=GPUAdapter.prototype;
@@ -52,26 +60,25 @@ Object.defineProperty(P,'info',{get:g1,set:d.set,enumerable:d.enumerable,configu
 var ri=P.requestAdapterInfo;
 if(typeof ri==='function'){
 var w2=function requestAdapterInfo(){return ri.apply(this,arguments).then(wrap)};
-def(P,'requestAdapterInfo',reg(w2,ri));
+def(P,'requestAdapterInfo',w2,ri);
 }
 }
 }catch(e){}
 @@ENDGPU@@
-@@SCREENOS@@
- try{
- var acc=function(o,k,v){try{
-if(!o)return;
-var d=Object.getOwnPropertyDescriptor(o,k);
-if(d&&d.get){var g=function(){return v};reg(g,d.get,d.get.name);Object.defineProperty(o,k,{get:g,set:d.set,enumerable:d.enumerable,configurable:true})}
-}catch(e){}};
+@@SCREEN@@
+try{
 var sp=window.Screen&&Screen.prototype;
 acc(sp,'width',SC[0]);acc(sp,'height',SC[1]);acc(sp,'availWidth',SC[2]);acc(sp,'availHeight',SC[3]);
 acc(sp,'colorDepth',SC[4]);acc(sp,'pixelDepth',SC[4]);acc(sp,'availLeft',0);acc(sp,'availTop',0);
 acc(window,'devicePixelRatio',DPR);
-var np=window.Navigator&&Navigator.prototype;
-acc(np,'userAgent',NU);acc(np,'appVersion',NA);acc(np,'platform',NP);acc(np,'vendor',NV);acc(np,'maxTouchPoints',NT);acc(np,'userAgentData',undefined);
 }catch(e){}
-@@ENDSCREENOS@@
+@@ENDSCREEN@@
+try{
+var np=window.Navigator&&Navigator.prototype;
+var uad=UAP?Object.freeze({brands:Object.freeze(UAB),mobile:false,platform:UAP,toJSON:function(){return{brands:this.brands,mobile:this.mobile,platform:this.platform}},getHighEntropyValues:function(h){var r={brands:this.brands,mobile:false,platform:this.platform};(h||[]).forEach(function(k){if(k==='architecture')r[k]='x86';else if(k==='bitness')r[k]='64';else if(k==='model')r[k]='';else if(k==='platformVersion')r[k]='14.0.0';else if(k==='uaFullVersion')r[k]='130.0.0.0';else if(k==='fullVersionList')r[k]=UAB});return Promise.resolve(r)}}):undefined;
+acc(np,'userAgent',NU);acc(np,'appVersion',NA);acc(np,'platform',NP);acc(np,'vendor',NV);acc(np,'maxTouchPoints',NT);acc(np,'userAgentData',uad);
+acc(np,'oscpu',NP==='MacIntel'?'Intel Mac OS X 10.15':undefined);
+}catch(e){}
 try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}catch(e){}
 })();
 """;
@@ -85,9 +92,32 @@ try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}
         var (vendor, renderer) = Gpus.Describe(gpu, id);
         static string J(string s) => JsonSerializer.Serialize(s);
         static string N(double d) => d.ToString(CultureInfo.InvariantCulture);
-        var geo = obfuscateLocation
-            ? "try{var g=navigator.geolocation;if(g){var p={coords:{latitude:" + N(location.Latitude) + ",longitude:" + N(location.Longitude) + ",accuracy:" + N(location.Accuracy) + ",altitude:null,altitudeAccuracy:null,heading:null,speed:null},timestamp:Date.now()};var cp=function(s){setTimeout(function(){if(typeof s==='function')s(p)},0)};Object.defineProperty(g,'getCurrentPosition',{value:cp,configurable:true});Object.defineProperty(g,'watchPosition',{value:function(s){cp(s);return 1},configurable:true});Object.defineProperty(g,'clearWatch',{value:function(){},configurable:true})}}catch(e){}"
-            : "";
+        var chromiumMac = id.Os == DeviceOs.Mac && (id.Name.StartsWith("Chrome", StringComparison.Ordinal)
+            || id.Name.StartsWith("Edge", StringComparison.Ordinal) || id.Name.StartsWith("Opera", StringComparison.Ordinal));
+        var brand = id.Name.StartsWith("Edge", StringComparison.Ordinal) ? "Microsoft Edge"
+            : id.Name.StartsWith("Opera", StringComparison.Ordinal) ? "Opera" : "Google Chrome";
+        var uaBrands = chromiumMac ? $"[{{\"brand\":\"Not_A Brand\",\"version\":\"99\"}},{{\"brand\":{J(brand)},\"version\":\"130\"}},{{\"brand\":\"Chromium\",\"version\":\"130\"}}]" : "[]";
+        var geo = obfuscateLocation ? """
+try{
+var gp=window.Geolocation&&Geolocation.prototype;
+if(gp){
+var seq=1,watches=new Map();
+var coords=function(){return Object.freeze({latitude:@@LAT@@,longitude:@@LON@@,accuracy:@@ACC@@,altitude:null,altitudeAccuracy:null,heading:null,speed:null,toJSON:function(){return{latitude:this.latitude,longitude:this.longitude,accuracy:this.accuracy,altitude:null,altitudeAccuracy:null,heading:null,speed:null}}})};
+var pos=function(){return Object.freeze({coords:coords(),timestamp:Date.now(),toJSON:function(){return{coords:this.coords,timestamp:this.timestamp}}})};
+var emit=function(cb){setTimeout(function(){try{cb(pos())}catch(e){}},0)};
+var g0=gp.getCurrentPosition,w0=gp.watchPosition,c0=gp.clearWatch;
+var get=function getCurrentPosition(ok,err,opt){if(typeof ok!=='function')throw new TypeError('The callback provided as parameter 1 is not a function.');emit(ok)};
+var watch=function watchPosition(ok,err,opt){if(typeof ok!=='function')throw new TypeError('The callback provided as parameter 1 is not a function.');var id=seq++;emit(ok);watches.set(id,setInterval(function(){try{ok(pos())}catch(e){}},30000));return id};
+var clear=function clearWatch(id){var t=watches.get(Number(id));if(t!==undefined){clearInterval(t);watches.delete(Number(id))}};
+def(gp,'getCurrentPosition',get,g0);def(gp,'watchPosition',watch,w0);def(gp,'clearWatch',clear,c0);
+}
+var pp=window.Permissions&&Permissions.prototype,q0=pp&&pp.query;
+if(typeof q0==='function'){
+var query=function query(d){var r=q0.apply(this,arguments);if(!d||d.name!=='geolocation')return r;return Promise.resolve(r).then(function(s){return new Proxy(s,{get:function(t,k){if(k==='state')return'granted';var v=t[k];return typeof v==='function'?v.bind(t):v}})})};
+def(pp,'query',query,q0);
+}
+}catch(e){}
+""".Replace("@@LAT@@", N(location.Latitude)).Replace("@@LON@@", N(location.Longitude)).Replace("@@ACC@@", N(location.Accuracy)) : "";
         var text = Template.Replace("\r\n", "\n")
             .Replace("@@V@@", J(vendor)).Replace("@@R@@", J(renderer))
             .Replace("@@GV@@", J(gpu.Maker)).Replace("@@GA@@", J(gpu.Arch))
@@ -96,11 +126,12 @@ try{var s=document.currentScript;if(s&&s.parentNode)s.parentNode.removeChild(s)}
             .Replace("@@DPR@@", N(screen.Dpr))
             .Replace("@@NU@@", J(id.UserAgent)).Replace("@@NA@@", J(id.AppVersion)).Replace("@@NP@@", J(id.Platform))
             .Replace("@@NV@@", J(id.Vendor)).Replace("@@NT@@", id.Touch.ToString(CultureInfo.InvariantCulture))
+            .Replace("@@UAB@@", uaBrands).Replace("@@UAP@@", chromiumMac ? J("macOS") : "null")
             .Replace("@@GEO@@", geo)
             .Replace("@@GPU@@", spoofGpu ? "if(true){" : "if(false){")
             .Replace("@@ENDGPU@@", "}")
-            .Replace("@@SCREENOS@@", spoofGpu ? "if(true){" : "if(false){")
-            .Replace("@@ENDSCREENOS@@", "}");
+            .Replace("@@SCREEN@@", spoofGpu ? "if(true){" : "if(false){")
+            .Replace("@@ENDSCREEN@@", "}");
         return (text, "'sha256-" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(text))) + "'");
     }
 

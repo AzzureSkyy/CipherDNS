@@ -31,7 +31,7 @@ static class AppRules
     static readonly HashSet<string> TrustingBrowsers = new(StringComparer.OrdinalIgnoreCase)
     { "chrome", "msedge", "brave", "vivaldi", "opera", "chromium", "iexplore", "thorium", "arc", "comet", "perplexity" };
 
-    // Browsers with their own certificate store: plain HTTP is scrubbed, HTTPS is left encrypted.
+    // Firefox-family browsers use their own certificate store unless enterprise-root import is enabled.
     static readonly HashSet<string> OtherBrowsers = new(StringComparer.OrdinalIgnoreCase)
     { "firefox", "librewolf", "waterfox", "palemoon", "floorp", "zen" };
 
@@ -70,11 +70,24 @@ static class AppRules
         return false;
     }
 
+    static bool FirefoxTrustsWindowsRoots()
+    {
+        try
+        {
+            using var machine = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Mozilla\Firefox\Certificates");
+            if (machine?.GetValue("ImportEnterpriseRoots") is int machineValue) return machineValue != 0;
+            using var user = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Policies\Mozilla\Firefox\Certificates");
+            return user?.GetValue("ImportEnterpriseRoots") is int userValue && userValue != 0;
+        }
+        catch { return false; }
+    }
+
     public static Handling Decide(string? process, string host, bool smart)
     {
         if (process != null && leaveAlone.Contains(process)) return Handling.Passthrough;
         if (smart && IsStreamingHost(host)) return Handling.Passthrough;
-        if (process != null && OtherBrowsers.Contains(process)) return Handling.ScrubHttp;
+        if (process != null && OtherBrowsers.Contains(process))
+            return FirefoxTrustsWindowsRoots() ? Handling.Full : Handling.ScrubHttp;
         if (!smart) return Handling.Full;
         // Smart mode: only recognised browsers are scrubbed; anything else, or a program that can't be identified, is left alone.
         return process != null && TrustingBrowsers.Contains(process) ? Handling.Full : Handling.Passthrough;

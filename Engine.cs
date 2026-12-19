@@ -21,7 +21,7 @@ public sealed class Engine : IDisposable
     bool reloading;
     // Changes whenever a session starts or stops, so a background change that began earlier can tell it is stale.
     int generation;
-    Options opts = new(true, true, true, true, false, true, true, true, true);
+    Options opts = new(true, true, false, true, false, true, true, true, true);
     readonly object applyLock = new();
     System.Threading.Timer? watchdog;
 
@@ -41,6 +41,8 @@ public sealed class Engine : IDisposable
     public Engine()
     {
         MigrateLegacyData();
+        // Older builds changed TTL/timestamps and could be classified as Android/Linux. Restore that legacy state on launch.
+        try { TcpStack.Restore(); } catch { }
         // A VPN connecting or reconnecting changes adapters and DNS; re-apply right away instead of waiting for the next check.
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
     }

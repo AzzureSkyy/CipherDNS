@@ -26,13 +26,12 @@ public sealed class MainForm : Form
     static ToggleSwitch Sw(string text, bool on) => new() { Text = text, Checked = on };
     readonly ToggleSwitch blockIpv6 = Sw("Block IPv6 lookups (AAAA)", true);
     readonly ToggleSwitch lockDns = Sw("Lock DNS (override VPN DNS)", true);
-    readonly ToggleSwitch maskTcp = Sw("Mask TCP/IP fingerprint (TTL, timestamps)", true);
     readonly ToggleSwitch scrubHttp = Sw("Scrub HTTP headers (plain HTTP only)", true);
     readonly ToggleSwitch decryptHttps = Sw(MitmCa.IsPermanentInstalled()
         ? "Also scrub HTTPS (uses the local root certificate)"
         : "Also scrub HTTPS (trusts a temporary local certificate)", MitmCa.IsPermanentInstalled());
-    readonly ToggleSwitch spoofGpu = Sw("Spoof GPU, screen and OS details (rotating)", true);
-    readonly ToggleSwitch obfuscateBrowserLocation = Sw("Obfuscate browser location (synthetic coarse position)", true);
+    readonly ToggleSwitch spoofGpu = Sw("Spoof GPU and screen details (OS stays macOS / iOS)", true);
+    readonly ToggleSwitch obfuscateBrowserLocation = Sw("Obfuscate browser location (browser only)", true);
     readonly ToggleSwitch smartApps = Sw("Smart apps: only browsers scrubbed, streaming left alone", true);
     readonly ToggleSwitch blockTelemetry = Sw("Block telemetry / ad targeting, randomize device IDs", true);
     readonly ToggleSwitch tuneNet = Sw("Network speed tuning (nettune)", false);
@@ -84,12 +83,14 @@ public sealed class MainForm : Form
         var switches = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 14), BackColor = Theme.Back };
         switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         switches.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, obfuscateBrowserLocation, blockTelemetry, tuneNet, runAtStartup })
+        foreach (var s in new[] { blockIpv6, lockDns, scrubHttp, decryptHttps, smartApps, spoofGpu, obfuscateBrowserLocation, blockTelemetry, tuneNet, runAtStartup })
         {
             s.Dock = DockStyle.Fill;
             tips.SetToolTip(s, s.Text);
             switches.Controls.Add(s);
         }
+        tips.SetToolTip(obfuscateBrowserLocation, "Changes only the standard browser geolocation API for scrubbed pages. It does not change Windows Location Services, adapters, DNS, GPS, IP geolocation or local computer data.");
+        tips.SetToolTip(spoofGpu, "GPU and screen details rotate per site. The scrubbed browser identity is always macOS or iOS, even when this switch is off.");
         tips.SetToolTip(smartApps, "On: only web browsers are scrubbed (headers, HTTPS decryption, GPU / screen / OS spoofing). Other programs such as the Apple TV app, " +
             "games and launchers, and known streaming sites (Apple, Netflix, YouTube, Disney+, Prime Video, Spotify ...) are passed through untouched so they keep working. " +
             "Off: every program that uses the system proxy is scrubbed, except those on your App exceptions list.");
@@ -100,7 +101,7 @@ public sealed class MainForm : Form
             if (dlg.ShowDialog(this) == DialogResult.OK) Append("App exceptions updated: " + (AppRules.LeaveAlone.Count == 0 ? "none." : string.Join(", ", AppRules.LeaveAlone.OrderBy(n => n)) + "."));
         };
         // Every option takes effect immediately on a live connection; nothing needs a disconnect or reconnect.
-        foreach (var s in new[] { blockIpv6, lockDns, maskTcp, scrubHttp, decryptHttps, smartApps, spoofGpu, obfuscateBrowserLocation, blockTelemetry })
+        foreach (var s in new[] { blockIpv6, lockDns, scrubHttp, decryptHttps, smartApps, spoofGpu, obfuscateBrowserLocation, blockTelemetry })
             s.CheckedChanged += (_, _) => QueueEngineApply();
         tips.SetToolTip(tuneNet, "Applies the nettune performance settings to your network adapters (Wi-Fi and Ethernet, any brand; options a driver doesn't have are skipped): " +
             "TCP auto-tuning and receive coalescing, fastest Wi-Fi band and standard, highest transmit power, no adapter power saving, " +
@@ -218,7 +219,7 @@ public sealed class MainForm : Form
     // Option changes are applied to the live connection in order, off the UI thread (they run PowerShell and can take a few seconds).
     Task engineChain = Task.CompletedTask;
 
-    Options Snapshot() => new(blockIpv6.Checked, lockDns.Checked, maskTcp.Checked, scrubHttp.Checked,
+    Options Snapshot() => new(blockIpv6.Checked, lockDns.Checked, false, scrubHttp.Checked,
         decryptHttps.Checked, spoofGpu.Checked, blockTelemetry.Checked, smartApps.Checked, obfuscateBrowserLocation.Checked);
 
     void QueueEngineApply()

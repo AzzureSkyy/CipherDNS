@@ -5,12 +5,12 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 (ISC licence) and lets you pick a DNSCrypt service from a list.
 
 ## Download
-**[Get the Windows installer: CipherDNS-Setup-1.1.2.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
+**[Get the Windows installer: CipherDNS-Setup-1.1.3.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
 
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.2: `306BD0D3B2AE1A0C6463FEF421391C0E158C882B02DDD083C5D3243A337DA0AE`.
+SHA-256 of 1.1.3: `F9294E46C8EB3AD74F36AA12E70BB843D19DA74D43C83AFC30AB2178C8A50A0F`.
 
 ## Services
 | Service | Type |
@@ -36,15 +36,13 @@ Edit `Providers.cs` to add more; names come from the official
   network changes and every few seconds. "Lock DNS" also adds a catch-all Windows name-resolution policy so all
   lookups go to the engine whatever a VPN sets, plus a best-effort firewall rule blocking other plain DNS
   (some third-party firewalls stop Windows from enforcing it; the log says which case applies).
-- **TCP/IP fingerprint masking** (on by default, switch): once connected, sets the initial TTL/hop limit to 64
-  and turns on TCP timestamps, so outgoing connections no longer look like stock Windows (TTL 128, no timestamps)
-  to p0f-style fingerprinting sites. A VPN doesn't hide this because it forwards your TCP packets unchanged.
-  Originals are saved in `%TEMP%` and restored on disconnect/quit, or on the next launch after a crash.
-  Limits: the TCP option *order*, SYN window size and MSS are fixed by the Windows kernel (changing them needs a
-  packet-rewriting driver), so this makes the fingerprint generic/inconsistent rather than a perfect impersonation,
-  and a site comparing it with your browser's User-Agent could notice the mismatch.
+- **TCP/IP fingerprint limitation:** CipherDNS leaves the native Windows TCP stack unchanged. Windows cannot reliably
+  impersonate macOS or iOS SYN behavior without a packet-rewriting driver or an Apple-based remote exit. Older builds'
+  TTL-64/timestamp approximation was ambiguous and could be identified as Android or Linux, so this release restores
+  any saved legacy TCP settings at startup instead of applying that mask. Browser headers and JavaScript still report
+  only macOS or iOS, but a p0f-style detector can separately identify the underlying Windows TCP stack.
 - **HTTP header scrubbing** (on by default, switch): a small local proxy on `127.0.0.1` (random port) is set as the
-  per-user Windows proxy. For plain-HTTP requests it  replaces `User-Agent` and `Accept-Language` with a random
+  per-user Windows proxy. For plain-HTTP requests it replaces `User-Agent` and `Accept-Language` with a random
   one of **18 built-in identities** (Safari / Chrome / Edge / Firefox / Opera on macOS and Safari / Chrome / Firefox / Edge on
   iOS; never Android, Windows, Linux or ChromeOS; iOS identities are phones, so sites may serve their mobile layout;
   English variants only so sites keep working). They are dealt as a **shuffled sequence**: each new site gets the next identity,
@@ -87,16 +85,16 @@ Edit `Providers.cs` to add more; names come from the official
   crypto exchanges, password managers, `.gov`/`.mil`, health sites, Microsoft/Google/Apple sign-in, Windows Update,
   Norton/Gen services and IP-address hosts, and any site whose client rejects the local certificate (certificate
   pinning) is added to that list for the session. Limits: while it is on, a program with SYSTEM or kernel-level access
-  could still abuse the local certificate authority; each request uses its own connection (HTTP/1.1), so pages load a bit slower; Chrome,
-  Edge, Opera and Brave use the Windows certificate store; Firefox keeps its own (the installer sets the policy; for a
-  manual setup enable `security.enterprise_roots.enabled` in `about:config`). Tested against Edge, Chrome and Firefox
-  (Opera and Comet are Chromium-based and use the same store); Windows may block or warn about the root
+  could still abuse the local certificate authority; each request uses its own connection (HTTP/1.1), so pages load a bit slower. Chrome,
+  Edge, Opera, Brave, Comet and Perplexity use the Windows certificate store. Firefox-family HTTPS is rewritten only when
+  its `ImportEnterpriseRoots` policy confirms that it trusts the Windows store; Setup enables that policy with the local
+  certificate and leaves Firefox HTTPS encrypted if an existing policy disables it. Windows may block or warn about the root
   certificate if security software objects.
   Header scrubbing does not change what JavaScript can read (canvas, fonts); the screen, GPU and OS values are covered
   by the GPU / screen / OS spoofing below. For the rest use a browser built
   for it (Firefox `privacy.resistFingerprinting`, Brave, Tor Browser).
   Only apps that honour the Windows proxy setting (browsers, most desktop apps) are affected.
-- **GPU, screen and OS spoofing** (on by default, switch "Spoof GPU, screen and OS details"): pages read your graphics
+- **Browser identity, GPU and screen spoofing** (identity always on for scrubbed pages; GPU/screen details have their own switch): pages read your graphics
   card, monitor and OS through JavaScript (WebGL / WebGPU, `screen.*`, `navigator.*`), not through headers. CipherDNS
   inserts a small script at the top of HTML pages it can read (plain
   HTTP, plus HTTPS when HTTPS scrubbing is on) that makes the browser report a **different GPU, monitor and OS** than the real ones.
@@ -104,19 +102,21 @@ Edit `Providers.cs` to add more; names come from the official
     match the random browser identity, written the way that browser formats them.
   - **Screen / monitor**: `screen.width`, `height`, `availWidth`, `availHeight`, `colorDepth`, `pixelDepth` and
     `devicePixelRatio` come from a pool of Mac displays (16 sizes) or iPhone screens (10), matching the identity's OS.
-  - **OS**: `navigator.userAgent`, `appVersion`, `platform`, `vendor` and `maxTouchPoints` match the identity so they agree
-    with the headers; `navigator.userAgentData` is hidden.
+  - **OS**: `navigator.userAgent`, `appVersion`, `platform`, `vendor`, `maxTouchPoints` and `oscpu` match the identity so
+    they agree with the headers. Chromium Client Hints (`navigator.userAgentData`) report a matching macOS platform for
+    Chromium identities, or are hidden for Safari/iOS identities, instead of leaking Windows.
   Each one is handed out as a **shuffled sequence** per OS: each new site gets the next entry for the OS of its identity,
   every entry is used once before any repeats, and the order is reshuffled from a cryptographic random generator each
   round. A site keeps its values while it is in use (changing them between page loads would look broken) and gets new ones after 30 idle minutes, in step with its identity. The script is allowed through a page's Content-Security-Policy by adding its
   own hash (other rules are untouched), makes the patched functions look native, and removes itself after running.
   - **Browser location**: when "Obfuscate browser location" is on, page JavaScript receives a coarse synthetic position
-    from a rotating city pool through `navigator.geolocation`; it never reads or changes Windows Location Services, adapters,
-    DNS, network settings or the computer's actual location. The position is only injected into readable HTTP pages and HTTPS
-    pages when HTTPS scrubbing is enabled. Edge, Chrome, Brave, Opera and other Chromium browsers use the same
-    `navigator.geolocation` API; Firefox uses the same standard API but requires its own trusted certificate for HTTPS
-    rewriting. Browsers or pages that reject the local certificate, use a separate proxy, or avoid the Windows proxy are not
-    covered.
+    from a rotating city pool through `navigator.geolocation` (`getCurrentPosition`, `watchPosition` and `clearWatch`), and
+    geolocation permission queries consistently report granted. It never reads or changes Windows Location Services, adapters,
+    DNS, network settings, GPS or the computer's actual location. Turning the switch off leaves the browser's native geolocation
+    methods and permission result untouched. The position is only injected into readable HTTP pages and HTTPS pages when HTTPS
+    scrubbing is enabled. Edge, Chrome, Brave, Opera, Comet and Perplexity use the Chromium path; Firefox uses the same standard
+    APIs but also needs the trusted-certificate policy described above. Browsers or pages that reject the local certificate, use
+    a separate proxy, or avoid the Windows proxy are not covered.
   Limits: only the reported names and values change (texture limits, extension lists, window size, media queries and
   touch events still describe the real device); dedicated
   workers, pages whose policy is set with a `<meta>` tag, and Safari-style identities (which only ever report "Apple GPU")
@@ -153,11 +153,11 @@ Edit `Providers.cs` to add more; names come from the official
   only browsers, and programs like the Apple TV app, games, launchers and video-call apps break when their headers or
   certificates are touched. CipherDNS therefore looks up which program owns each proxy connection and decides per program:
   - **Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Thorium, Arc, Comet (Perplexity), Perplexity, Internet Explorer**: fully scrubbed (headers, HTTPS decryption, spoofing);
-  - **Firefox and its forks** (LibreWolf, Waterfox, Floorp, Zen, ...): plain HTTP is scrubbed, HTTPS is left encrypted because they keep their own certificate store;
+  - **Firefox and its forks** (LibreWolf, Waterfox, Floorp, Zen, ...): fully scrubbed when Firefox enterprise-root trust is enabled; otherwise plain HTTP is scrubbed and HTTPS is left encrypted;
   - **every other program, and any connection whose program can't be identified**: passed through untouched;
   - **known streaming and call sites** (Apple TV / Music, Netflix, YouTube, Disney+, Prime Video, Max, Hulu, Peacock, Paramount+, Twitch,
     Spotify, Plex, Crunchyroll, Tubi, Pluto, Fubo, Vimeo, Zoom, Webex, ...) are passed through even from a browser, so video keeps working.
-  With the switch off every program is scrubbed (except Firefox-family HTTPS and your exceptions). **App exceptions...** lists the programs
+  With the switch off every program is scrubbed (except untrusted Firefox-family HTTPS and your exceptions). **App exceptions...** lists the programs
   that have used the proxy and the ones running now, and lets you tick any program (or type a name) that must never be scrubbed.
   The list is the one thing CipherDNS remembers: it is kept in `HKCU\Software\CipherDNS` (value `LeaveAlone`) and is not touched by cleanup.
   The DNS blocklist can't tell programs apart (DNS has no idea which program asked), so it applies to everything; it blocks ad and
@@ -172,7 +172,7 @@ Edit `Providers.cs` to add more; names come from the official
   so your browser keeps working. As a last resort, Disconnect / cleanup resets any adapter left pointing only at `127.0.0.1` back to automatic DNS.
 - **Switches apply live**: every switch takes effect immediately while connected, with no disconnect or reconnect. Turning IPv6 blocking or
   the telemetry blocklist on or off restarts the DNS engine in place (DNS lookups pause for a second or two; Windows DNS stays pointed at it);
-  the rest (DNS lock, TCP masking, HTTP/HTTPS scrubbing, spoofing, smart apps, device-ID randomizing, network tuning) change without any pause.
+  the rest (DNS lock, HTTP/HTTPS scrubbing, spoofing, browser location, smart apps, device-ID randomizing, network tuning) change without any pause.
 - All options are on/off switches in the window (hover for the full description).
 - Nothing is stored in AppData and the last-used service is not remembered (the only saved settings are the app exceptions list above and,
   while the header proxy is on, the proxy backup / logon safety net described there). The `--tray` logon start

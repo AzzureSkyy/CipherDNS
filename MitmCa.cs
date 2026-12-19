@@ -253,23 +253,25 @@ static class MitmCa
     {
         using var key = OpenKey(create: true)!;
         using var existing = FindRoot(key);
-        if (existing != null && existing.NotAfter - DateTime.Now > PermanentRenewWithin) return;
-
-        var subject = existing?.SubjectName
-            ?? new X500DistinguishedName($"CN={PermanentName} {Convert.ToHexString(RandomNumberGenerator.GetBytes(4))}");
-        using var fresh = Authority.CreatePermanentRoot(key, subject);
-        using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
-        store.Open(OpenFlags.ReadWrite);
-        store.Add(fresh);
-        // Tidy: drop older certificates for the same key (e.g. the one that was about to expire).
-        var spki = key.ExportSubjectPublicKeyInfo();
-        foreach (var c in store.Certificates.ToArray())
+        if (existing == null || existing.NotAfter - DateTime.Now <= PermanentRenewWithin)
         {
-            if (c.Subject.Contains(PermanentName, StringComparison.Ordinal) && c.Thumbprint != fresh.Thumbprint
-                && c.PublicKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(spki))
-                store.Remove(c);
-            c.Dispose();
+            var subject = existing?.SubjectName
+                ?? new X500DistinguishedName($"CN={PermanentName} {Convert.ToHexString(RandomNumberGenerator.GetBytes(4))}");
+            using var fresh = Authority.CreatePermanentRoot(key, subject);
+            using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+            store.Open(OpenFlags.ReadWrite);
+            store.Add(fresh);
+            // Tidy: drop older certificates for the same key (e.g. the one that was about to expire).
+            var spki = key.ExportSubjectPublicKeyInfo();
+            foreach (var c in store.Certificates.ToArray())
+            {
+                if (c.Subject.Contains(PermanentName, StringComparison.Ordinal) && c.Thumbprint != fresh.Thumbprint
+                    && c.PublicKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(spki))
+                    store.Remove(c);
+                c.Dispose();
+            }
         }
+        RemovePermanentCertificates(StoreLocation.CurrentUser);
     }
 
     /// <summary>Installer entry point: provision, then prove it works. 0 = ok, 10 = could not install, 11 = installed but failed verification.</summary>
@@ -282,18 +284,25 @@ static class MitmCa
         return ca.SelfTest() == null ? 0 : 11;
     }
 
-    /// <summary>Removes the permanent CA's certificate and deletes its key.</summary>
-    public static int RemovePermanent()
+    static int RemovePermanentCertificates(StoreLocation location)
     {
         var removed = 0;
         try
         {
-            using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+            using var store = new X509Store(StoreName.Root, location);
             store.Open(OpenFlags.ReadWrite);
             foreach (var c in store.Certificates.Where(c => c.Subject.Contains(PermanentName, StringComparison.Ordinal)).ToArray())
             { store.Remove(c); c.Dispose(); removed++; }
         }
         catch { }
+        return removed;
+    }
+
+    /// <summary>Removes the permanent CA's certificates and deletes its key.</summary>
+    public static int RemovePermanent()
+    {
+        var removed = RemovePermanentCertificates(StoreLocation.LocalMachine)
+            + RemovePermanentCertificates(StoreLocation.CurrentUser);
         try
         {
             if (CngKey.Exists(PermanentKeyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.MachineKey))
