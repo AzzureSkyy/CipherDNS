@@ -21,12 +21,13 @@ sealed class AppRulesForm : Form
         ForeColor = Theme.Text;
         Font = new Font("Segoe UI", 9.5f);
         FormBorderStyle = FormBorderStyle.Sizable;
-        MaximizeBox = MinimizeBox = false;
+        MaximizeBox = true;
+        MinimizeBox = false;
         ShowInTaskbar = false;
         ShowIcon = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(600, 560);
-        MinimumSize = new Size(480, 420);
+        ClientSize = new Size(900, 700);
+        MinimumSize = new Size(760, 560);
 
         var intro = new Label
         {
