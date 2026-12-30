@@ -5,6 +5,13 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Contains("--test-wsl"))
+        {
+            var result = WslDns.TestAsync().GetAwaiter().GetResult();
+            Console.WriteLine(result.Message);
+            return result.Success ? 0 : 1;
+        }
+
         // Installer / uninstaller helpers for the permanent local root certificate (exit code 0 = ok).
         if (args.Contains("--install-ca")) return MitmCa.InstallPermanent();
         if (args.Contains("--remove-ca")) { MitmCa.RemovePermanent(); return 0; }

@@ -5,13 +5,13 @@ It runs the official [dnscrypt-proxy](https://github.com/DNSCrypt/dnscrypt-proxy
 (ISC licence) and lets you pick a DNSCrypt service from a list.
 
 ## Download
-**[Get the Windows installer: CipherDNS-Setup-1.1.4.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
+**[Get the Windows installer: CipherDNS-Setup-1.1.5.0.exe (latest release)](https://github.com/AzzureSkyy/CipherDNS/releases/latest)**
 Also an included bad USB powershell auto installer, my Norton temporarily flags Cipher but clears it,thats only because 
 the program is unsigned, has no viral content of my knowledge, in this personal distribution.
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.4: `52E42B8116565B064DEA98BC3245A3D6934BF1102E820A5DB91963FDF1329B35`.
+SHA-256 of 1.1.5: `08EC16D95F33F884D2F87C2A5C3D619240EB46243862C902015733F162737FB3`.
 
 ## Services
 | Service | Type |
@@ -37,6 +37,16 @@ Edit `Providers.cs` to add more; names come from the official
   network changes and every few seconds. "Lock DNS" also adds a catch-all Windows name-resolution policy so all
   lookups go to the engine whatever a VPN sets, plus a best-effort firewall rule blocking other plain DNS
   (some third-party firewalls stop Windows from enforcing it; the log says which case applies).
+- **Background WSL DNS:** WSL 2 distributions can inherit CipherDNS through Windows DNS tunneling, even when
+  their terminals and remote desktops are closed. Set `dnsTunneling=true` under `[wsl2]` in `%USERPROFILE%\.wslconfig`
+  and keep `generateResolvConf` enabled (the default) in each distro's `/etc/wsl.conf`. New WSL settings take effect
+  after WSL restarts; do not shut down WSL while it is doing important work. Keep CipherDNS connected in the tray;
+  Disconnect / Quit restores normal Windows DNS, which tunneled WSL lookups then inherit too. No LAN DNS listener
+  or separate Linux daemon is needed. The **Test** button also checks every currently running distro without starting
+  stopped ones. `CipherDNS.exe --test-wsl` provides the same checks with exit code 0 for success and 1 for failure
+  (redirect stdout to capture output from this GUI executable). Successful resolution alone does not prove DNS encryption.
+  Custom Linux resolvers, containers with their own DNS, and browser DNS-over-HTTPS can bypass the tunnel; the Windows
+  HTTP/HTTPS proxy, application exceptions, and browser identity features are not automatically applied to Linux apps.
 - **TCP/IP fingerprint limitation:** CipherDNS leaves the native Windows TCP stack unchanged. Windows cannot reliably
   impersonate macOS or iOS SYN behavior without a packet-rewriting driver or an Apple-based remote exit. Older builds'
   TTL-64/timestamp approximation was ambiguous and could be identified as Android or Linux, so this release restores

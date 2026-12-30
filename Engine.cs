@@ -702,7 +702,9 @@ public sealed class Engine : IDisposable
         {
             var sw = Stopwatch.StartNew();
             var addresses = await Dns.GetHostAddressesAsync("example.com");
-            return $"example.com -> {addresses.FirstOrDefault()} in {sw.ElapsedMilliseconds} ms";
+            var windows = $"example.com -> {addresses.FirstOrDefault()} in {sw.ElapsedMilliseconds} ms";
+            var wsl = await WslDns.TestAsync();
+            return windows + Environment.NewLine + wsl.Message;
         }
         catch (Exception e) { return "Lookup failed: " + e.Message; }
     }
