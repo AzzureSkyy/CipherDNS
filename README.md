@@ -11,7 +11,7 @@ the program is unsigned, has no viral content of my knowledge, in this personal 
 Self-contained (no .NET needed), lets you choose the install folder, and puts an uninstaller (`unins000.exe`) in it.
 The installer is a release download and is not stored in the source tree; the folders in this repo are source code only.
 It isn't code-signed, so Windows SmartScreen may warn about an unknown publisher (More info > Run anyway).
-SHA-256 of 1.1.4: `502B0EE7404F9D6ADB115CCAF195361544209F4233E0D65407B843D315D7315B`.
+SHA-256 of 1.1.4: `52E42B8116565B064DEA98BC3245A3D6934BF1102E820A5DB91963FDF1329B35`.
 
 ## Services
 | Service | Type |
